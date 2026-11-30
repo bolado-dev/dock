@@ -347,14 +347,21 @@ class Thumb(object):
     todas las tarjetas miden lo mismo de alto aunque capture una
     pantalla apaisada o una ventana estrecha.
     """
-    def __init__(self, pixbuf, alto, radius=10, tag=None):
+    def __init__(self, pixbuf, alto, radius=10, tag=None, ancho=None,
+                 borde=None):
         self.pb, self.alto, self.radius, self.tag = pixbuf, alto, radius, tag
+        self.borde = borde
         prop = (pixbuf.get_width() / float(pixbuf.get_height())
                 if pixbuf is not None and pixbuf.get_height() else 1.0)
         # Tope de proporcion: una captura de una ventana muy alargada
         # (una terminal a pantalla completa) daria una miniatura de 400
         # px de ancho y la tarjeta no cabria en el notch.
-        self.ancho = max(alto * 0.6, min(alto * 2.4, alto * prop))
+        #
+        # 'ancho' se lo salta a proposito: en una rejilla todas las
+        # casillas tienen que medir lo mismo ANTES de que la imagen
+        # llegue, o al cargarse cada una movería a las de al lado.
+        self.ancho = (ancho if ancho
+                      else max(alto * 0.6, min(alto * 2.4, alto * prop)))
 
     def size(self, cr):
         return self.ancho, self.alto
@@ -379,10 +386,18 @@ class Thumb(object):
         cr.restore()
         # Un filo tenue: sobre el negro de la isla, una captura oscura
         # se quedaria sin borde y pareceria un agujero.
-        capsule(cr, x + 0.5, y + 0.5, self.ancho - 1, self.alto - 1,
-                self.radius)
-        cr.set_source_rgba(1, 1, 1, 0.14 * a)
-        cr.set_line_width(1.0)
+        if self.borde is not None:
+            # Un filo de color: para decir "este es el que esta puesto"
+            # sin meter ningun adorno encima de la imagen.
+            capsule(cr, x + 1, y + 1, self.ancho - 2, self.alto - 2,
+                    self.radius)
+            cr.set_source_rgba(*self.borde, a)
+            cr.set_line_width(2.0)
+        else:
+            capsule(cr, x + 0.5, y + 0.5, self.ancho - 1, self.alto - 1,
+                    self.radius)
+            cr.set_source_rgba(1, 1, 1, 0.14 * a)
+            cr.set_line_width(1.0)
         cr.stroke()
 
 

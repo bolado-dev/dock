@@ -2304,3 +2304,164 @@ def pegar(texto, destino=None):
             return "escrito"
         except (OSError, subprocess.SubprocessError):
             return "portapapeles"
+
+
+# ---------------------------------------------------------- wallpapers
+#
+# El selector de fondos. La lista, la miniatura y el "ponlo" salen de
+# aqui; la rejilla y el teclado estan en la isla.
+#
+# Nada de esto llama a 'convert' ni a 'feh' por su cuenta: aplicar se lo
+# pide al script de siempre --que es quien sabe de ~/.fehbg, del fondo
+# del greeter y del aviso-- y las miniaturas se leen de la misma cache
+# que ya llenaba el selector de rofi.
+
+_WALL_EXT = (".jpg", ".jpeg", ".png", ".webp")
+_wall_pb = {}                 # (ruta, alto) -> pixbuf ya escalado
+_wall_cola = []               # lo que falta por leer, en orden de vista
+_wall_hilo = None
+_wall_cond = threading.Condition()
+
+
+def wallpapers():
+    """Los fondos de la carpeta, ordenados como los lista el script."""
+    for d in C.WALL_DIRS:
+        if os.path.isdir(d):
+            try:
+                hay = [os.path.join(d, n) for n in os.listdir(d)
+                       if n.lower().endswith(_WALL_EXT)]
+            except OSError:
+                return []
+            return sorted(hay)
+    return []
+
+
+def wallpaper_actual():
+    """El que esta puesto. feh lo deja escrito entre comillas simples."""
+    try:
+        with open(C.WALL_FEHBG, encoding="utf-8", errors="replace") as f:
+            txt = f.read()
+    except OSError:
+        return None
+    m = re.findall(r"'([^']+)'", txt)
+    return m[-1] if m else None
+
+
+def wallpaper_aplica(ruta):
+    """Lo pone. Por el script, que es quien sabe todo lo que conlleva."""
+    try:
+        GLib.spawn_async([C.WALL_SCRIPT, "set", ruta],
+                         flags=GLib.SpawnFlags.SEARCH_PATH)
+        return True
+    except GLib.Error:
+        return False
+
+
+def _wall_cache(ruta):
+    """La miniatura en disco, si la hay y no se ha quedado vieja.
+
+    Es la que genera el selector de rofi (480x270). Leer 110 KB de PNG
+    cuesta ~25 ms; leer el original, 140. Con veintiocho fondos esa
+    diferencia es la que hay entre abrir el panel y esperarlo.
+    """
+    base = os.path.basename(os.path.splitext(ruta)[0]) + ".png"
+    mini = os.path.join(C.WALL_CACHE, base)
+    try:
+        if os.path.getmtime(mini) >= os.path.getmtime(ruta):
+            return mini
+    except OSError:
+        pass
+    return None
+
+
+def _wall_guarda(pb, ruta):
+    """Deja la miniatura en la cache COMUN, con el formato del script.
+
+    480x270 llenando y recortando por el centro: si no coincidiera, el
+    selector de rofi la veria distinta de las suyas.
+    """
+    try:
+        os.makedirs(C.WALL_CACHE, exist_ok=True)
+        w, h = pb.get_width(), pb.get_height()
+        if not w or not h:
+            return
+        k = max(480.0 / w, 270.0 / h)
+        esc = pb.scale_simple(max(1, int(round(w * k))),
+                              max(1, int(round(h * k))),
+                              GdkPixbuf.InterpType.BILINEAR)
+        x = max(0, (esc.get_width() - 480) // 2)
+        y = max(0, (esc.get_height() - 270) // 2)
+        rec = esc.new_subpixbuf(x, y, min(480, esc.get_width()),
+                                min(270, esc.get_height()))
+        base = os.path.basename(os.path.splitext(ruta)[0]) + ".png"
+        rec.savev(os.path.join(C.WALL_CACHE, base), "png", [], [])
+    except (OSError, GLib.Error, TypeError):
+        pass
+
+
+def wallpaper_mini(ruta, alto):
+    """La miniatura ya escalada, o None si todavia no esta leida."""
+    return _wall_pb.get((ruta, alto))
+
+
+def wallpaper_pide(rutas, alto, listo):
+    """Encarga las que falten. Vuelve en el acto; avisa por cada una.
+
+    En un hilo y no en el bucle de GTK: son ~25 ms por fichero desde la
+    cache y hasta 140 leyendo el original, y pagarlos aqui se veria como
+    un tiron justo en la animacion de abrir el panel. Lo que se dibuja
+    mientras tanto es la casilla vacia, que es lo que hace un selector
+    de fotos cuando aun no las tiene.
+    """
+    global _wall_hilo
+    falta = [r for r in rutas if (r, alto) not in _wall_pb]
+    if not falta:
+        return
+    with _wall_cond:
+        # Delante de la cola: lo ultimo que se ha pedido es lo que se
+        # esta mirando ahora, y la pagina anterior ya no corre prisa.
+        for r in reversed(falta):
+            par = (r, alto, listo)
+            if par in _wall_cola:
+                _wall_cola.remove(par)
+            _wall_cola.insert(0, par)
+        if _wall_hilo is None or not _wall_hilo.is_alive():
+            _wall_hilo = threading.Thread(target=_wall_curra, daemon=True)
+            _wall_hilo.start()
+        _wall_cond.notify()
+
+
+def _wall_curra():
+    while True:
+        with _wall_cond:
+            while not _wall_cola:
+                # Muere sola a los dos segundos de quedarse sin trabajo:
+                # el selector se abre a rafagas y tener un hilo dormido
+                # el resto del dia no hace falta.
+                if not _wall_cond.wait(2.0):
+                    globals()["_wall_hilo"] = None
+                    return
+            ruta, alto, listo = _wall_cola.pop(0)
+        if (ruta, alto) in _wall_pb:
+            continue
+        pb = None
+        mini = _wall_cache(ruta)
+        try:
+            if mini is not None:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                    mini, -1, alto, True)
+            else:
+                # Sin cache se lee el original UNA vez: de ahi salen la
+                # miniatura que se dibuja y la que se deja en disco para
+                # la proxima, igual que hace el script.
+                grande = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                    ruta, -1, 270, True)
+                _wall_guarda(grande, ruta)
+                k = alto / float(max(1, grande.get_height()))
+                pb = grande.scale_simple(
+                    max(1, int(grande.get_width() * k)), alto,
+                    GdkPixbuf.InterpType.BILINEAR)
+        except (GLib.Error, OSError):
+            pb = None
+        _wall_pb[(ruta, alto)] = pb
+        GLib.idle_add(listo, ruta)

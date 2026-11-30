@@ -176,6 +176,9 @@ PANEL_TECLA = {
     "launcher":     "d",
     "emoji":        "period",
     "portapapeles": "v",
+    # Con modificador cuando no es super: el de fondos es alt+1, que es
+    # el que ya tenia el selector de rofi.
+    "wallpaper":    ("alt", "1"),
 }
 
 # ----------------------------------------------- reloj: crono y pomodoro
@@ -225,3 +228,16 @@ SERVIDOR_NOTIS = True
 # mismo de otra forma. Son los OSD de volumen y brillo, que llaman a
 # island-send y dejan notify-send de respaldo por si la isla no esta.
 NOTIS_IGNORA = ("volumen", "brillo", "volume", "brightness")
+
+# ------------------------------------------------------------ wallpapers
+# El selector de fondos (alt+1) vive ahora en el notch, pero la carpeta,
+# la cache de miniaturas y el script son los MISMOS que usaba el de
+# rofi: asi ~/.fehbg, el fondo del greeter y el aviso siguen saliendo de
+# un solo sitio, y los dos selectores comparten las miniaturas ya
+# generadas.
+WALL_DIRS = [os.path.expanduser(d) for d in
+             ("~/Imágenes/Wallpapers", "~/Imagenes/Wallpapers",
+              "~/Pictures/Wallpapers")]
+WALL_CACHE  = os.path.expanduser("~/.cache/wallpaper-thumbs")
+WALL_SCRIPT = os.path.expanduser("~/.config/bin/wallpaper.sh")
+WALL_FEHBG  = os.path.expanduser("~/.fehbg")

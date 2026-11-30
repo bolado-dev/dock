@@ -409,13 +409,14 @@ propósito — un «10» suelto es una cuenta de la calculadora o el principio d
 un nombre, no diez minutos.
 
 **El mismo atajo lo cierra.** `super + d` otra vez y se va, igual que
-`super + .` y `super + v` con los suyos. Tiene miga: mientras un panel está
+`super + .`, `super + v` y `alt + 1` con los suyos. Tiene miga: mientras un panel está
 abierto tiene agarrado el teclado, así que sxhkd **no llega a ver** la
 combinación y no puede volver a dispararla. La segunda pulsación le llega a la
 isla como una tecla normal --por eso antes `super + d` escribía una `d` en la
 búsqueda- y es ella quien decide cerrarse. La tecla de cada panel está en
-`config.PANEL_TECLA`, y tiene que coincidir con tu `sxhkdrc` porque la isla no
-puede preguntárselo a nadie.
+`config.PANEL_TECLA` --con su modificador cuando no es super, como el
+`("alt", "1")` de los fondos-- y tiene que coincidir con tu `sxhkdrc` porque
+la isla no puede preguntárselo a nadie.
 
 La calculadora no usa `eval()`: recorre el árbol de sintaxis y rechaza
 cualquier nodo que no sea aritmética. Un lanzador evaluando lo que tecleas
@@ -529,6 +530,37 @@ grupo y volcarlo con `paint_with_alpha` sí funde.
 El pegado es el mismo código que el del dictado (`sources.pegar`): las dos
 cosas hacen exactamente lo mismo, dejar algo en la ventana que tenías
 delante, y dos copias se habrían separado en cuanto una aprendiese algo.
+
+<p align="center">
+  <img src="docs/wallpapers.png" alt="Selector de fondos: campo de búsqueda arriba, rejilla de ocho miniaturas, el que está puesto con un filo azul y el señalado con la casilla encendida, y abajo su nombre y la posición en la lista" width="760">
+</p>
+
+**Fondos de escritorio**, en `alt + 1`. Una rejilla de miniaturas dentro del
+notch, con el mismo teclado que el resto de selectores: flechas para moverte,
+escribir para filtrar por nombre, intro para poner el fondo y `alt + 1` otra
+vez para cerrar. El que **está puesto** lleva un filo azul, y el panel se abre
+ya sobre él: lo normal al abrir esto es irse al de al lado, no empezar desde
+arriba del todo.
+
+**No reimplementa nada.** Poner el fondo se lo pide al script de siempre
+(`~/.config/bin/wallpaper.sh set`), que es quien sabe que hay que escribir
+`~/.fehbg`, regenerar el fondo desenfocado del greeter y avisar —y ese aviso
+vuelve a la isla como cualquier otra notificación, con la miniatura de lo que
+acabas de poner. El selector de rofi sigue ahí como respaldo por si la isla no
+está corriendo, y los dos **comparten la misma caché de miniaturas**, así que
+ninguno paga por lo que ya generó el otro.
+
+**Las miniaturas se leen en un hilo**, no en el bucle de GTK. Está medido:
+desde la caché son 25 ms por fichero y leyendo el original 140, y con
+veintiocho fondos esa diferencia es la que hay entre abrir el panel y
+esperarlo. Lo que se ve mientras tanto es la casilla vacía, como en cualquier
+galería de fotos, y se encarga también la página siguiente para que al bajar
+ya esté puesta. La casilla mide lo mismo antes y después de que llegue la
+imagen —16:9 fijo—, o cada una que cargase movería a sus vecinas.
+
+**Y el notch se tiñe del fondo que vas a poner**, igual que el lanzador se
+tiñe del programa que vas a abrir: el color sale de la miniatura que ya está
+leída, así que no cuesta nada.
 
 <p align="center">
   <img src="docs/captura.gif" alt="Al pulsar el atajo el escritorio se atenua, una cruz sigue al cursor, se arrastra un rectángulo que enseña su tamaño en una pastilla, y al soltar baja el notch con la miniatura de lo capturado y tres botones" width="860">

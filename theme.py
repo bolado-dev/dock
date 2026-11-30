@@ -667,7 +667,8 @@ MS_LENTO = 33
 # Paneles cuyo contenido depende de por donde anda el raton. El resto
 # no se reconstruye al moverlo: su realce lo pinta el rectangulo que se
 # desliza, que lee sus muelles en vivo.
-PANELES_HOVER = ("launcher", "emoji", "portapapeles", "battery")
+PANELES_HOVER = ("launcher", "emoji", "portapapeles",
+                 "wallpaper", "battery")
 
 # Con que rapidez lo pintado alcanza a lo medido. Es una persecucion
 # por segundo, no por fotograma: a 8 el valor nuevo esta puesto en algo
@@ -682,3 +683,18 @@ SIS_RED_MIN   = 64 * 1024        # 64 kB/s
 SIS_DISCO_MIN = 512 * 1024       # 512 kB/s
 SIS_CHISPA_W2 = 120              # las graficas pequeñas de red y disco
 SIS_CHISPA_H2 = 22
+
+# ---------------------------------------------------------------------
+# Selector de fondos (alt+1).
+#
+# Cuatro por fila y dos filas: ocho a la vista. Con mas columnas la
+# miniatura baja de 150 px de ancho y deja de verse QUE foto es, que es
+# lo unico que se le pide a esta rejilla.
+# ---------------------------------------------------------------------
+WALL_COLS  = 4
+WALL_FILAS = 2
+WALL_TH_H  = 92                              # alto de la miniatura
+WALL_TH_W  = int(WALL_TH_H * 16 / 9)         # 163: proporcion de pantalla
+WALL_CELDA_W = WALL_TH_W + 16
+WALL_CELDA_H = WALL_TH_H + 16
+WALL_ANCHO = WALL_COLS * WALL_CELDA_W

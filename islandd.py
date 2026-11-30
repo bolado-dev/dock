@@ -231,6 +231,7 @@ class Island(Gtk.Window):
                              damping=T.SP_POP_DAMP)
         self.launch = None        # estado del lanzador de aplicaciones
         self.emo = None           # estado del selector de emoji
+        self.wall = None          # estado del selector de fondos
         self.port = None          # estado del historial del portapapeles
         self.emo_destino = {}     # ventana donde ira el emoji
         self.apps = []            # indice de .desktop (se llena en diferido)
@@ -794,6 +795,17 @@ class Island(Gtk.Window):
                 return sources.color_dominante(
                     sources.load_icon(icono, 52, titulo), T.ACCENT)
             return T.ACCENT
+        if act.kind == "panel" and d.get("which") == "wallpaper":
+            # Lo mismo que el lanzador, con la foto en vez del icono: el
+            # notch se tiñe del fondo que vas a poner mientras te
+            # mueves por la rejilla. Sale de la miniatura que ya esta
+            # leida, asi que no cuesta nada.
+            st = self.wall
+            if not st or not st["res"]:
+                return None
+            ruta = st["res"][min(st["sel"], len(st["res"]) - 1)]
+            pb = sources.wallpaper_mini(ruta, T.WALL_TH_H)
+            return sources.color_dominante(pb, T.ACCENT) if pb else None
         if act.kind == "power":
             # Solo al enchufar. Que el notch se ponga verde al conectar
             # el cargador es la clase de aviso que se ve sin mirar.
@@ -1450,6 +1462,9 @@ class Island(Gtk.Window):
 
         if which == "emoji":
             return self.build_emoji(cr)
+
+        if which == "wallpaper":
+            return self.build_wall(cr)
 
         if which == "portapapeles":
             return self.build_port(cr)
@@ -2761,6 +2776,191 @@ class Island(Gtk.Window):
                                else "No se pudo copiar %s" % ch})
         return False
 
+    # ------------------------------------------------ selector de fondos
+
+    def _start_wall(self):
+        fondos = sources.wallpapers()
+        if not fondos:
+            # Sin carpeta no hay nada que ensenar, y se dice DONDE se
+            # busca en vez de abrir una rejilla vacia.
+            self.on_event({"kind": "notify", "app": "Wallpaper",
+                           "body": "No hay fondos en %s"
+                                   % os.path.basename(C.WALL_DIRS[0])})
+            self.refresh()
+            return
+        puesto = sources.wallpaper_actual()
+        # Se abre SOBRE el que esta puesto y no en el primero: lo normal
+        # al abrir esto es irse al de al lado, no empezar desde arriba.
+        sel = fondos.index(puesto) if puesto in fondos else 0
+        self.wall = {"q": "", "sel": sel, "top": 0,
+                     "res": fondos, "todos": fondos, "puesto": puesto}
+        self._wall_vista()
+        self.activities["panel"] = Activity(
+            "panel", 50, None, {"which": "wallpaper"}, "panel")
+
+        def fallo():
+            self.wall = None
+            self.activities.pop("panel", None)
+            self.on_event({"kind": "notify", "app": "Wallpaper",
+                           "body": "No se pudo capturar el teclado"})
+            self.refresh()
+
+        self._grab_retry(Gdk.SeatCapabilities.KEYBOARD
+                         | Gdk.SeatCapabilities.ALL_POINTING, fallo)
+        self._blink_on()
+        self._wall_pide()
+        self.refresh()
+
+    def _wall_pide(self):
+        """Encarga las miniaturas de la pagina que se esta mirando."""
+        st = self.wall
+        if not st:
+            return
+        pag = T.WALL_COLS * T.WALL_FILAS
+        ini = st["top"] * T.WALL_COLS
+        # La pagina siguiente tambien: asi al bajar ya esta puesta en
+        # vez de aparecer vacia y rellenarse delante de ti.
+        sources.wallpaper_pide(st["res"][ini:ini + 2 * pag],
+                               T.WALL_TH_H, self._wall_lista)
+
+    def _wall_lista(self, _ruta):
+        if self.wall is not None:
+            self.refresh()
+        return False
+
+    def _wall_vista(self):
+        """Deja visible la fila del seleccionado."""
+        st = self.wall
+        fila = st["sel"] // T.WALL_COLS
+        if fila < st["top"]:
+            st["top"] = fila
+        elif fila >= st["top"] + T.WALL_FILAS:
+            st["top"] = fila - T.WALL_FILAS + 1
+
+    def _wall_nombre(self, ruta):
+        return os.path.splitext(os.path.basename(ruta))[0]
+
+    def build_wall(self, cr):
+        st = self.wall or {"q": "", "sel": 0, "top": 0, "res": [],
+                           "puesto": None}
+        res = st["res"]
+        ANCHO = T.WALL_ANCHO
+
+        cab = R.Row().add(
+            self._ico("search", 28, T.DIM, T.G_SEARCH),
+            R.Gap(T.GAP_ITEM),
+            R.Field(ANCHO - 28 - T.GAP_ITEM, st["q"], T.F_SUB, T.FG,
+                    caret=self.caret_on, secret=False))
+        if not res:
+            return R.Stack([cab, R.Row().add(
+                R.Gap(T.GAP_ITEM),
+                R.Text("Ning\u00fan fondo se llama as\u00ed",
+                       T.F_SUB, T.DIM2))], gap=T.GAP_ROW)
+
+        sel = min(st["sel"], len(res) - 1)
+        filas = (len(res) + T.WALL_COLS - 1) // T.WALL_COLS
+        rejilla = []
+        for f in range(st["top"], min(st["top"] + T.WALL_FILAS, filas)):
+            fila = R.Row()
+            for c in range(T.WALL_COLS):
+                i = f * T.WALL_COLS + c
+                if i >= len(res):
+                    # El hueco de la ultima fila mide una casilla: sin
+                    # el, la fila seria mas estrecha y la isla se
+                    # encogeria al llegar al final.
+                    fila.add(R.Gap(T.WALL_CELDA_W))
+                    continue
+                ruta = res[i]
+                fila.add(R.Cell(
+                    R.Thumb(sources.wallpaper_mini(ruta, T.WALL_TH_H),
+                            T.WALL_TH_H, radius=10, ancho=T.WALL_TH_W,
+                            borde=T.ACCENT if ruta == st["puesto"] else None),
+                    T.WALL_CELDA_W, T.WALL_CELDA_H,
+                    bg=T.SURF_2 if i == sel else None,
+                    tag="wp:%d" % i))
+            rejilla.append(fila)
+
+        nombre = R.Text(self._clip(self._wall_nombre(res[sel]), 38),
+                        T.F_SMALL, T.FG)
+        cuenta = R.Text("%d de %d" % (sel + 1, len(res)), T.F_SMALL, T.DIM2)
+        hueco = max(10, ANCHO - nombre.size(cr)[0] - cuenta.size(cr)[0])
+
+        return R.Stack([
+            cab,
+            R.Stack(rejilla, gap=0),
+            R.Rule(ANCHO, T.DIM2),
+            R.Row([nombre, R.Gap(hueco), cuenta]),
+            R.Row().add(R.Text(
+                "\u2190\u2192\u2191\u2193 mover \u00b7 \u23ce poner "
+                "\u00b7 esc cerrar", T.F_SMALL, T.DIM2)),
+        ], gap=10)
+
+    def _key_wall(self, ev):
+        if self._atajo_propio(ev, "wallpaper"):
+            return True
+        st = self.wall
+        kv = ev.keyval
+        pag = T.WALL_COLS * T.WALL_FILAS
+        if kv == Gdk.KEY_Escape:
+            self._close_panel()
+            self.refresh()
+            return True
+        if kv in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self._wall_sel()
+            return True
+        if kv == Gdk.KEY_Right:
+            st["sel"] += 1
+        elif kv == Gdk.KEY_Left:
+            st["sel"] -= 1
+        elif kv == Gdk.KEY_Down:
+            st["sel"] = (st["sel"] + T.WALL_COLS
+                         if st["sel"] + T.WALL_COLS < len(st["res"])
+                         else len(st["res"]) - 1)
+        elif kv == Gdk.KEY_Up:
+            if st["sel"] >= T.WALL_COLS:
+                st["sel"] -= T.WALL_COLS
+        elif kv in (Gdk.KEY_Page_Down, Gdk.KEY_Next):
+            st["sel"] += pag
+        elif kv in (Gdk.KEY_Page_Up, Gdk.KEY_Prior):
+            st["sel"] -= pag
+        elif kv == Gdk.KEY_Home:
+            st["sel"] = 0
+        elif kv == Gdk.KEY_End:
+            st["sel"] = len(st["res"]) - 1
+        elif kv == Gdk.KEY_BackSpace:
+            st["q"] = st["q"][:-1]
+            self._wall_filtra()
+        else:
+            ch = Gdk.keyval_to_unicode(kv)
+            if ch < 32:
+                return True
+            st["q"] += chr(ch)
+            self._wall_filtra()
+        st["sel"] = max(0, min(st["sel"], len(st["res"]) - 1))
+        self._wall_vista()
+        self._wall_pide()
+        self.refresh()
+        return True
+
+    def _wall_filtra(self):
+        """Filtra por nombre, sin tildes ni mayusculas."""
+        st = self.wall
+        q = sources.sin_tildes(st["q"].lower())
+        st["res"] = [r for r in st["todos"]
+                     if q in sources.sin_tildes(self._wall_nombre(r).lower())]
+        st["sel"] = st["top"] = 0
+
+    def _wall_sel(self):
+        st = self.wall
+        if not st or not st["res"]:
+            return
+        ruta = st["res"][min(st["sel"], len(st["res"]) - 1)]
+        self._close_panel()
+        self.refresh()
+        # El aviso de que ya esta puesto lo manda el propio script, y
+        # llega aqui como cualquier otra notificacion.
+        sources.wallpaper_aplica(ruta)
+
     # ------------------------------------------ historial del portapapeles
 
     def _start_port(self):
@@ -3014,6 +3214,8 @@ class Island(Gtk.Window):
             self._start_launcher()                 # necesita teclado
         elif which == "emoji":
             self._start_emoji()                    # tambien
+        elif which == "wallpaper":
+            self._start_wall()                     # y este
         elif which == "portapapeles":
             self._start_port()                     # y este
         else:
@@ -3135,6 +3337,7 @@ class Island(Gtk.Window):
         self.launch = None
         self.emo = None
         self.port = None
+        self.wall = None
         self._blink_off()
         self._ungrab()
         self.activities.pop("panel", None)
@@ -3266,8 +3469,8 @@ class Island(Gtk.Window):
         """
         self.caret_on = not self.caret_on
         self._damage()
-        vivo = any(x is not None for x in (self.pw, self.launch,
-                                           self.emo, self.port, self.resp))
+        vivo = any(x is not None for x in (self.pw, self.launch, self.emo,
+                                           self.port, self.resp, self.wall))
         if not vivo:
             self._blink_id = None      # se quita solo: la casilla tambien
         return vivo
@@ -3281,6 +3484,8 @@ class Island(Gtk.Window):
             return self._key_launcher(ev)
         if self.emo is not None:
             return self._key_emoji(ev)
+        if self.wall is not None:
+            return self._key_wall(ev)
         if self.port is not None:
             return self._key_port(ev)
         if self.pw is None:
@@ -3331,16 +3536,20 @@ class Island(Gtk.Window):
         return True
 
     def _atajo_propio(self, ev, panel):
-        """Gestiona una pulsacion CON super mientras hay panel abierto.
+        """Gestiona una pulsacion con MODIFICADOR mientras hay panel.
 
         Devuelve True si ya esta tratada. Dos cosas, y las dos hacen
         falta: si es el mismo atajo que lo abrio, se cierra; y en
-        cualquier caso no se escribe en el campo, porque con super
-        pulsado lo que hay es un atajo, no texto.
+        cualquier caso no se escribe en el campo, porque con super --o
+        con alt, que es el del selector de fondos-- lo que hay es un
+        atajo, no texto.
         """
-        if not (ev.state & Gdk.ModifierType.MOD4_MASK):
+        atajo = C.PANEL_TECLA.get(panel)
+        mod, nombre = atajo if isinstance(atajo, tuple) else ("super", atajo)
+        mascara = (Gdk.ModifierType.MOD1_MASK if mod == "alt"
+                   else Gdk.ModifierType.MOD4_MASK)
+        if not (ev.state & mascara):
             return False
-        nombre = C.PANEL_TECLA.get(panel)
         if nombre and ev.keyval == Gdk.keyval_from_name(nombre):
             self._close_panel()
             self.refresh()
@@ -4230,6 +4439,9 @@ class Island(Gtk.Window):
         elif tag.startswith("emo:"):
             self.emo["sel"] = int(tag[4:])
             self._emoji_sel()
+        elif tag.startswith("wp:"):
+            self.wall["sel"] = int(tag[3:])
+            self._wall_sel()
         elif tag.startswith("cat:"):
             cats = self._emo_cats(self.emo["res"])
             n = int(tag[4:])
@@ -4290,6 +4502,7 @@ class Island(Gtk.Window):
                 or tag == "dnd" or tag.startswith("ws")
                 or tag.startswith(("prof:", "wifi:", "cal:", "act:", "app:",
                                    "ds:", "media:", "emo:", "cap:", "pp:",
+                                   "wp:",
                                    "cat:", "rel:", "cro:", "tmp:", "pom:",
                                    "tiempo:", "tc:", "noti:"))
                 or tag in ("pw-ver", "noti-def", "noti-resp", "noti-env"))
