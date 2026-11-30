@@ -2404,7 +2404,7 @@ def wallpaper_mini(ruta, alto):
     return _wall_pb.get((ruta, alto))
 
 
-def wallpaper_pide(rutas, alto, listo):
+def wallpaper_pide(rutas, altos, listo):
     """Encarga las que falten. Vuelve en el acto; avisa por cada una.
 
     En un hilo y no en el bucle de GTK: son ~25 ms por fichero desde la
@@ -2412,16 +2412,21 @@ def wallpaper_pide(rutas, alto, listo):
     un tiron justo en la animacion de abrir el panel. Lo que se dibuja
     mientras tanto es la casilla vacia, que es lo que hace un selector
     de fotos cuando aun no las tiene.
+
+    'altos' es una tupla porque la rejilla usa dos tamaños --el
+    señalado y el resto-- y el fichero se lee UNA vez: el segundo sale
+    de escalar el pixbuf que ya esta en memoria.
     """
     global _wall_hilo
-    falta = [r for r in rutas if (r, alto) not in _wall_pb]
+    falta = [r for r in rutas
+             if any((r, h) not in _wall_pb for h in altos)]
     if not falta:
         return
     with _wall_cond:
         # Delante de la cola: lo ultimo que se ha pedido es lo que se
         # esta mirando ahora, y la pagina anterior ya no corre prisa.
         for r in reversed(falta):
-            par = (r, alto, listo)
+            par = (r, tuple(altos), listo)
             if par in _wall_cola:
                 _wall_cola.remove(par)
             _wall_cola.insert(0, par)
@@ -2441,27 +2446,34 @@ def _wall_curra():
                 if not _wall_cond.wait(2.0):
                     globals()["_wall_hilo"] = None
                     return
-            ruta, alto, listo = _wall_cola.pop(0)
-        if (ruta, alto) in _wall_pb:
+            ruta, altos, listo = _wall_cola.pop(0)
+        if all((ruta, h) in _wall_pb for h in altos):
             continue
-        pb = None
+        grande = None
         mini = _wall_cache(ruta)
         try:
             if mini is not None:
-                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(
-                    mini, -1, alto, True)
-            else:
-                # Sin cache se lee el original UNA vez: de ahi salen la
-                # miniatura que se dibuja y la que se deja en disco para
-                # la proxima, igual que hace el script.
                 grande = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                    mini, -1, max(altos), True)
+            else:
+                # Sin cache se lee el original UNA vez: de ahi salen las
+                # miniaturas que se dibujan y la que se deja en disco
+                # para la proxima, igual que hace el script.
+                leido = GdkPixbuf.Pixbuf.new_from_file_at_scale(
                     ruta, -1, 270, True)
-                _wall_guarda(grande, ruta)
-                k = alto / float(max(1, grande.get_height()))
-                pb = grande.scale_simple(
-                    max(1, int(grande.get_width() * k)), alto,
-                    GdkPixbuf.InterpType.BILINEAR)
+                _wall_guarda(leido, ruta)
+                grande = _wall_escala(leido, max(altos))
         except (GLib.Error, OSError):
-            pb = None
-        _wall_pb[(ruta, alto)] = pb
+            grande = None
+        for h in altos:
+            _wall_pb[(ruta, h)] = (_wall_escala(grande, h)
+                                   if grande is not None else None)
         GLib.idle_add(listo, ruta)
+
+
+def _wall_escala(pb, alto):
+    if pb is None or pb.get_height() == alto:
+        return pb
+    k = alto / float(max(1, pb.get_height()))
+    return pb.scale_simple(max(1, int(pb.get_width() * k)), alto,
+                           GdkPixbuf.InterpType.BILINEAR)

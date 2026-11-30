@@ -693,8 +693,14 @@ SIS_CHISPA_H2 = 22
 # ---------------------------------------------------------------------
 WALL_COLS  = 4
 WALL_FILAS = 2
-WALL_TH_H  = 92                              # alto de la miniatura
-WALL_TH_W  = int(WALL_TH_H * 16 / 9)         # 163: proporcion de pantalla
-WALL_CELDA_W = WALL_TH_W + 16
-WALL_CELDA_H = WALL_TH_H + 16
+# El señalado se ve GRANDE y los demas encogidos y atenuados: con todas
+# las casillas iguales, la unica diferencia era el realce de debajo y
+# sobre una foto clara no se encontraba. El tamaño si se ve de lejos.
+WALL_TH_SEL  = 100                             # alto del señalado
+WALL_TH_H    = 78                              # alto del resto
+WALL_TH_SEL_W = int(WALL_TH_SEL * 16 / 9)      # 177
+WALL_TH_W     = int(WALL_TH_H * 16 / 9)        # 138
+WALL_TH_ALFA  = 0.55                           # los no señalados
+WALL_CELDA_W = WALL_TH_SEL_W + 8
+WALL_CELDA_H = WALL_TH_SEL + 20
 WALL_ANCHO = WALL_COLS * WALL_CELDA_W

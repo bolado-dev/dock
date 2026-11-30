@@ -348,9 +348,9 @@ class Thumb(object):
     pantalla apaisada o una ventana estrecha.
     """
     def __init__(self, pixbuf, alto, radius=10, tag=None, ancho=None,
-                 borde=None):
+                 borde=None, alpha=1.0):
         self.pb, self.alto, self.radius, self.tag = pixbuf, alto, radius, tag
-        self.borde = borde
+        self.borde, self.alpha = borde, alpha
         prop = (pixbuf.get_width() / float(pixbuf.get_height())
                 if pixbuf is not None and pixbuf.get_height() else 1.0)
         # Tope de proporcion: una captura de una ventana muy alargada
@@ -379,7 +379,7 @@ class Thumb(object):
             pw = self.pb.get_width()
             Gdk.cairo_set_source_pixbuf(cr, self.pb,
                                         x - (pw - self.ancho) / 2.0, y)
-            cr.paint_with_alpha(a)
+            cr.paint_with_alpha(a * self.alpha)
         else:
             cr.set_source_rgba(*T.SURF_2, a)
             cr.paint()

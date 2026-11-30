@@ -532,7 +532,7 @@ cosas hacen exactamente lo mismo, dejar algo en la ventana que tenías
 delante, y dos copias se habrían separado en cuanto una aprendiese algo.
 
 <p align="center">
-  <img src="docs/wallpapers.png" alt="Selector de fondos: campo de búsqueda arriba, rejilla de ocho miniaturas, el que está puesto con un filo azul y el señalado con la casilla encendida, y abajo su nombre y la posición en la lista" width="760">
+  <img src="docs/wallpapers.png" alt="Selector de fondos: campo de búsqueda arriba y una rejilla de ocho miniaturas; la señalada se ve más grande y a plena luz y las demás encogidas y atenuadas, la que está puesta con un filo azul, y abajo su nombre y la posición en la lista" width="760">
 </p>
 
 **Fondos de escritorio**, en `alt + 1`. Una rejilla de miniaturas dentro del
@@ -541,6 +541,13 @@ escribir para filtrar por nombre, intro para poner el fondo y `alt + 1` otra
 vez para cerrar. El que **está puesto** lleva un filo azul, y el panel se abre
 ya sobre él: lo normal al abrir esto es irse al de al lado, no empezar desde
 arriba del todo.
+
+**El señalado se ve más grande**, a plena luz y con filo blanco, y los demás
+encogidos y al 55%. Es lo único que funciona aquí: con todas las casillas del
+mismo tamaño, lo que decía cuál era el elegido era el realce de debajo, y
+sobre una foto clara no se encontraba. El tamaño se ve de lejos. Cuesta una
+lectura y no dos: el fichero se lee una vez y el tamaño pequeño sale de
+escalar el grande que ya está en memoria.
 
 **No reimplementa nada.** Poner el fondo se lo pide al script de siempre
 (`~/.config/bin/wallpaper.sh set`), que es quien sabe que hay que escribir

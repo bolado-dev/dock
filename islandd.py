@@ -804,7 +804,7 @@ class Island(Gtk.Window):
             if not st or not st["res"]:
                 return None
             ruta = st["res"][min(st["sel"], len(st["res"]) - 1)]
-            pb = sources.wallpaper_mini(ruta, T.WALL_TH_H)
+            pb = sources.wallpaper_mini(ruta, T.WALL_TH_SEL)
             return sources.color_dominante(pb, T.ACCENT) if pb else None
         if act.kind == "power":
             # Solo al enchufar. Que el notch se ponga verde al conectar
@@ -2821,7 +2821,8 @@ class Island(Gtk.Window):
         # La pagina siguiente tambien: asi al bajar ya esta puesta en
         # vez de aparecer vacia y rellenarse delante de ti.
         sources.wallpaper_pide(st["res"][ini:ini + 2 * pag],
-                               T.WALL_TH_H, self._wall_lista)
+                               (T.WALL_TH_SEL, T.WALL_TH_H),
+                               self._wall_lista)
 
     def _wall_lista(self, _ruta):
         if self.wall is not None:
@@ -2871,12 +2872,24 @@ class Island(Gtk.Window):
                     fila.add(R.Gap(T.WALL_CELDA_W))
                     continue
                 ruta = res[i]
+                # El señalado, grande y a plena luz; el resto encogidos
+                # y atenuados. Con todas iguales, lo unico que decia
+                # cual era el elegido era el realce de debajo, y sobre
+                # una foto clara no se encontraba.
+                esta = (i == sel)
+                alto = T.WALL_TH_SEL if esta else T.WALL_TH_H
+                puesto = (ruta == st["puesto"])
                 fila.add(R.Cell(
-                    R.Thumb(sources.wallpaper_mini(ruta, T.WALL_TH_H),
-                            T.WALL_TH_H, radius=10, ancho=T.WALL_TH_W,
-                            borde=T.ACCENT if ruta == st["puesto"] else None),
+                    R.Thumb(sources.wallpaper_mini(ruta, alto), alto,
+                            radius=10,
+                            ancho=T.WALL_TH_SEL_W if esta else T.WALL_TH_W,
+                            borde=(T.ACCENT if puesto
+                                   else T.FG if esta else None),
+                            alpha=1.0 if esta else T.WALL_TH_ALFA),
                     T.WALL_CELDA_W, T.WALL_CELDA_H,
-                    bg=T.SURF_2 if i == sel else None,
+                    # Sin plato detras: la casilla gris asomaba por
+                    # encima y por debajo de la foto como un borde
+                    # suelto, y el tamaño ya dice cual es.
                     tag="wp:%d" % i))
             rejilla.append(fila)
 
