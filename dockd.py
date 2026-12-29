@@ -33,6 +33,8 @@ import sources
 import controls
 import notificaciones
 import tiempos
+import bateria
+import wifi
 import config as C
 import hacking
 import reloj
@@ -347,6 +349,8 @@ class Dock(Gtk.Window):
         # interesa al instante, va por _poll_power, que solo lee sysfs.
         GLib.timeout_add_seconds(15, self._tick_sys)
 
+        self.trafico = wifi.Trafico()
+        self.bat = bateria.Datos(self.sys._bat, self._bat_listo)
         self.bandeja = Bandeja(self._on_bandeja)
         self.reposo = self.build_idle(self._measure_ctx())
         self.show_all()
@@ -666,6 +670,10 @@ class Dock(Gtk.Window):
         # mantener vivo el bucle de 120 Hz para mover dos cifras una vez
         # por segundo seria despertar al proceso 120 veces para nada 119.
         self._tick_tiempos()
+        self.trafico.lee()
+        p = self.activities.get("panel")
+        if p is not None and p.data.get("which") == "wifi":
+            self.refresh()
         return True
 
     def _prof_dump(self):
@@ -710,8 +718,17 @@ class Dock(Gtk.Window):
             return self.notis.pausado
         return controls.dnd_paused()
 
+    def _bat_listo(self):
+        """Ha llegado algo de UPower: solo importa con el panel abierto."""
+        p = self.activities.get("panel")
+        if p is not None and p.data.get("which") == "battery":
+            self.refresh()
+
     def _tick_sys(self):
         self.sys.refresh()
+        p = self.activities.get("panel")
+        if p is not None and p.data.get("which") == "battery":
+            self.bat.pide()
         self.dnd = self._dnd_lee()
         self._sync_persistent()
         self.refresh()
@@ -1611,66 +1628,7 @@ class Dock(Gtk.Window):
                           T.F_TITLE, T.FG))
 
         if which == "battery":
-            if not controls.epp_disponible():
-                # Sin selector de perfiles no se ensenan botones que no
-                # harian nada: solo el estado.
-                lvl = min(4, max(0, si.battery * 5 // 100))
-                return R.Row().add(
-                    self._ico("bolt" if si.charging else "bat-%d" % lvl, 34,
-                              T.GREEN if si.charging else T.FG),
-                    R.Gap(16),
-                    R.Text("%d%% \u00b7 %s" % (
-                        si.battery,
-                        "cargando" if si.charging else "en bater\u00eda"),
-                        T.F_TITLE, T.FG))
-            cur = controls.epp_current()
-
-            # El nombre del perfil va en un hueco de ancho RESERVADO (el
-            # del nombre mas largo), no dentro del chip.
-            #
-            # Antes el chip senalado se ensanchaba para mostrar su
-            # nombre, y eso desplazaba toda la fila: el chip que estabas
-            # apuntando se iba de debajo del cursor y el clic caia en
-            # otro sitio. Reservando el hueco, el ancho total no cambia
-            # y los chips no se mueven jamas.
-            lbl_w = max(R.Text(l, T.F_SUB, T.FG).size(cr)[0]
-                        for l, _ in controls.EPP_MODES)
-            shown = next((l for l, m in controls.EPP_MODES
-                          if self.hover == "prof:" + m), None)
-            if shown is None:
-                shown = next((l for l, m in controls.EPP_MODES if m == cur),
-                             "Auto")
-            txt = R.Text(shown, T.F_SUB, T.FG)
-            txt_w = txt.size(cr)[0]
-
-            chips = R.Row()
-            for i, (label, mode) in enumerate(controls.EPP_MODES):
-                if i:
-                    chips.add(R.Gap(8))
-                on = (mode == cur)
-                # Siempre solo icono: tamano constante, zona de clic
-                # constante.
-                # Blanco sobre el azul activo, como en rofi: una sola
-                # regla para todo el escritorio.
-                chips.add(R.Chip("", T.F_SUB, T.FG,
-                                 T.ACCENT if on else T.SURF_1,
-                                 tag="prof:" + mode,
-                                 icon=self._ico(T.G_PROF[mode], 26,
-                                                T.FG if on else T.DIM),
-                                 padx=15, pady=10))
-
-            lvl = min(4, max(0, si.battery * 5 // 100))
-            return R.Row().add(
-                self._ico("bolt" if si.charging else "bat-%d" % lvl, 34,
-                          T.GREEN if si.charging else T.FG, T.G_BOLT),
-                R.Gap(12),
-                R.Text("%d%%" % si.battery, T.F_TITLE, T.FG),
-                R.Gap(T.GAP_ITEM),
-                R.Text("\u00b7", T.F_SUB, T.DIM2),
-                R.Gap(T.GAP_ITEM),
-                txt,
-                R.Gap(lbl_w - txt_w + T.GAP_GROUP),
-                chips)
+            return bateria.panel(si, self.bat, self._ico)
 
         if which == "calendar":
             return self.build_reloj(cr)
@@ -1802,63 +1760,7 @@ class Dock(Gtk.Window):
                            gap=T.GAP_ROW, center=True)
 
         # ---- wifi
-        nets = self.wifi_nets
-        if nets is None:
-            return R.Row().add(
-                self._ico("wifi", 34, T.DIM, T.G_WIFI), R.Gap(18),
-                R.Text("Buscando redes\u2026", T.F_TITLE, T.DIM))
-        if not nets:
-            return R.Row().add(
-                self._ico("wifi-off", 34, T.DIM, T.G_WIFI_NO), R.Gap(18),
-                R.Text("Sin redes a la vista", T.F_TITLE, T.DIM))
-
-        # Se mide el SSID mas largo para alinear las barras de cobertura
-        # en columna; si no, cada fila las pondria a una altura distinta
-        # y la lista se ve descuadrada.
-        ANCHO = T.WIFI_ANCHO
-
-        # Cabecera: el nombre a la izquierda y la IP pegada a la derecha,
-        # en la misma columna que la cobertura de las filas. La IP local
-        # vive aqui y no en el notch porque es un dato de consulta, no de
-        # vistazo, y su sitio es junto a la red a la que pertenece.
-        titulo = R.Row().add(self._ico("wifi", 24, T.DIM, T.G_WIFI),
-                             R.Gap(T.GAP_ITEM),
-                             R.Text("Wi-Fi", T.F_TITLE, T.FG))
-        head = R.Row([R.Gap(T.WIFI_PADX), titulo])
-        if si.ip:
-            ip = R.Text(si.ip, T.F_SMALL, T.DIM2)
-            head.add(R.Gap(max(10, ANCHO - 2 * T.WIFI_PADX
-                               - titulo.size(cr)[0] - ip.size(cr)[0])),
-                     ip, R.Gap(T.WIFI_PADX))
-
-        filas = []
-        for ssid, sig, inuse, sec in nets:
-            lvl = 1 + min(3, sig // 26)
-            # A cual estas conectado lo dice el PESO del nombre, no un
-            # adorno al lado: en una lista de cuatro cosas, lo que se
-            # mira son los nombres.
-            nombre = R.Text(self._clip(ssid, 26),
-                            T.F_TITLE if inuse else T.F_SUB,
-                            T.FG if inuse else T.DIM)
-            # Candado y cobertura, en ese orden y pegados al borde. El
-            # hueco del candado se reserva aunque la red sea abierta, o
-            # la columna de la cobertura bailaria de fila en fila.
-            der = R.Row([
-                self._ico("lock", 18, T.DIM2, T.G_LOCK) if sec else R.Gap(18),
-                R.Gap(T.GAP_ITEM),
-                R.Bars(lvl, T.FG if inuse else T.DIM, T.DIM2),
-            ])
-            hueco = max(10, ANCHO - 2 * T.WIFI_PADX
-                        - nombre.size(cr)[0] - der.size(cr)[0])
-            filas.append(R.Box(R.Row([nombre, R.Gap(hueco), der]),
-                               w=ANCHO, padx=T.WIFI_PADX, pady=T.WIFI_PADY,
-                               radius=14, tag="wifi:" + ssid))
-
-        # Las filas van casi pegadas y con aire DENTRO: asi se leen como
-        # una lista. Separandolas tanto como el aire que llevan dentro
-        # --que es como estaba- cada una parecia una tarjeta suelta.
-        return R.Stack([head, R.Rule(ANCHO, T.DIM2),
-                        R.Stack(filas, gap=T.WIFI_GAP)], gap=T.GAP_ITEM)
+        return wifi.panel(cr, si, self.wifi_nets, self.trafico, self._ico)
 
     def build_app(self, cr):
         """Menu de una aplicacion (clic derecho en su icono)."""
@@ -3515,9 +3417,11 @@ class Dock(Gtk.Window):
         elif which == "hack-sel":
             self._start_hks()
         else:
-            # volumen y energia caben en una fila: pildora alta en vez
-            # de panel, que reserva padding vertical de tarjeta.
-            mode = "pillx" if which in ("volume", "battery") else "panel"
+            # El volumen cabe en una fila: pildora alta en vez de
+            # panel, que reserva padding vertical de tarjeta.
+            mode = "pillx" if which == "volume" else "panel"
+            if which == "battery":
+                self.bat.pide()
             datos = {"which": which}
             if which == "calendar":
                 self.cal_off = 0        # se abre siempre en el mes actual

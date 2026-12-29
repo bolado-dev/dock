@@ -139,6 +139,21 @@ class SystemInfo(object):
         finally:
             sock.close()
 
+    def ssid(self):
+        """El nombre de la red en uso, tambien por ioctl: se sabe al
+        instante, sin esperar a que nmcli termine de buscar."""
+        buf = ctypes.create_string_buffer(33)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            fcntl.ioctl(sock.fileno(), 0x8B1B,            # SIOCGIWESSID
+                        struct.pack("16sPHH", C.IFACE_WIFI[:15].encode(),
+                                    ctypes.addressof(buf), 32, 0))
+            return buf.value.decode("utf-8", "replace")
+        except OSError:
+            return ""
+        finally:
+            sock.close()
+
 
 class Carga(object):
     """Carga de la maquina: CPU, memoria, temperaturas y consumo.

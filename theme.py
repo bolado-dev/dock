@@ -391,7 +391,6 @@ G_PIN   = ""
 # Y el aire va DENTRO de la fila, no entre filas: separandolas tanto
 # como el relleno que llevan dentro, cada una parecia una tarjeta
 # suelta en vez de una lista.
-WIFI_ANCHO = 460
 WIFI_PADX  = 16
 WIFI_PADY  = 12
 WIFI_GAP   = 2
@@ -454,6 +453,23 @@ F_CENT  = ("Inter Display", "light", 52)
 # trabajar, verde es parar. Es el mismo criterio que el resto de la
 # isla, donde el verde solo aparece cuando significa algo.
 POMO_COL = {"trabajo": ACCENT, "corto": GREEN, "largo": GREEN}
+
+# ---------------------------------------------------------------------
+# El panel de la bateria: el tiempo que queda, la grafica y el perfil.
+# ---------------------------------------------------------------------
+BAT_ANCHO    = 700
+BAT_HORAS    = 12       # lo que abarca la grafica
+BAT_GRAF_H   = 170
+BAT_PERFIL_H = 60
+F_BAT_HORA   = ("Inter", "medium", 18)
+F_BAT_PERFIL = ("Inter", "medium", 20)
+
+# El del wifi mide de ancho lo mismo que el de la bateria.
+WIFI_SEG    = 120       # segundos que abarca la grafica
+WIFI_GRAF_H = 160
+WIFI_RED_H  = 58
+WIFI_HUECO  = 12
+F_WIFI_RED  = ("Inter", "medium", 21)
 
 # ---------------------------------------------------------------------
 # Resplandor.
@@ -636,7 +652,7 @@ MS_LENTO = 33
 # no se reconstruye al moverlo: su realce lo pinta el rectangulo que se
 # desliza, que lee sus muelles en vivo.
 PANELES_HOVER = ("launcher", "emoji", "portapapeles",
-                 "wallpaper", "battery", "hack-sel")
+                 "wallpaper", "hack-sel")
 
 # Con que rapidez lo pintado alcanza a lo medido. Es una persecucion
 # por segundo, no por fotograma: a 8 el valor nuevo esta puesto en algo
