@@ -3421,6 +3421,7 @@ class Dock(Gtk.Window):
             # panel, que reserva padding vertical de tarjeta.
             mode = "pillx" if which == "volume" else "panel"
             if which == "battery":
+                self.bat.cursor.suelta()
                 self.bat.pide()
             datos = {"which": which}
             if which == "calendar":
@@ -3985,7 +3986,7 @@ class Dock(Gtk.Window):
                 | self.sp_y.step(dt) | self.realce.paso(dt):
             pide.add("barra")
             rapido = True
-        if self.pan.paso(dt)[0]:
+        if self.pan.paso(dt)[0] | self.bat.cursor.paso(dt):
             pide.add("pan")
             rapido = True
         mueve, late = self.avi.paso(dt)
@@ -4168,6 +4169,10 @@ class Dock(Gtk.Window):
             cr.fill_preserve()
             cr.clip()
             p.pinta_dentro(cr, x, y, w, h, a)
+            if p.clave == "panel:battery":
+                for z in p.lam.zonas_en(*p.origen(x, y, w, h)):
+                    if z[0] == "bat-graf":
+                        self.bat.cursor.pinta(cr, z[1], z[2], a)
             cr.restore()
             R.capsule(cr, x + 0.5, y + 0.5, w - 1, h - 1, T.FLOTA_R)
             cr.set_source_rgba(1, 1, 1, T.FLOTA_BORDE * a)
@@ -4353,10 +4358,22 @@ class Dock(Gtk.Window):
             # Los iconos no llevan realce: su respuesta es la lupa.
             self._set_cursor(tag == "vol-slider"
                              or (tag or "").startswith("ap:"))
+        self._senala_bat(ev.x - rect[0] if tag == "bat-graf" else None)
         if widget is self:
             x, y, w, _h = self.geom()
             self._lupa(ev.x if x <= ev.x <= x + w and ev.y >= y else None)
         return False
+
+    def _senala_bat(self, x):
+        """El raton sobre la grafica de la bateria, o None si no esta."""
+        c = self.bat.cursor
+        if x is None and c.a.target == 0.0:
+            return
+        c.sigue(x)
+        if x is not None:
+            self._touch_panel()
+        self._pide.add("pan")
+        self.ensure_tick()
 
     def _lupa(self, x):
         """Mueve la lupa al raton. None, o un panel abierto, la apaga."""
@@ -4384,6 +4401,7 @@ class Dock(Gtk.Window):
             self._lupa(None)
             self._programar_ocultado()
         self._set_hover(None, None)
+        self._senala_bat(None)
         self._set_cursor(False)
         return False
 

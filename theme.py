@@ -460,9 +460,21 @@ POMO_COL = {"trabajo": ACCENT, "corto": GREEN, "largo": GREEN}
 BAT_ANCHO    = 700
 BAT_HORAS    = 12       # lo que abarca la grafica
 BAT_GRAF_H   = 170
-BAT_PERFIL_H = 60
+BAT_PERFIL_H = 76
+BAT_PERFIL_SEP = 12
 F_BAT_HORA   = ("Inter", "medium", 18)
-F_BAT_PERFIL = ("Inter", "medium", 20)
+F_BAT_DATO   = ("Inter Display", "semibold", 28)
+BAT_FICHA_W  = 178      # lo que sale al senalar la grafica
+BAT_FICHA_H  = 76
+F_BAT_PERFIL = ("Inter", "semibold", 22)
+F_BAT_LEMA   = ("Inter", "medium", 17)
+# modo: fondo, tinta y que hace
+BAT_PERFIL = {
+    "auto":                (ACCENT, FG, "Sigue al cargador"),
+    "performance":         (ORANGE, ISLAND, "Al m\u00e1ximo, gaste lo que gaste"),
+    "balance_performance": (FG, ISLAND, "Potencia cuando hace falta"),
+    "balance_power":       (GREEN, ISLAND, "Estira la bater\u00eda"),
+}
 
 # El del wifi mide de ancho lo mismo que el de la bateria.
 WIFI_SEG    = 120       # segundos que abarca la grafica
