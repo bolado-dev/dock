@@ -12,3 +12,15 @@ icons/
 # CLDR. Es un dato derivado de algo que se actualiza solo: tenerlo
 # dentro del repo significa tenerlo desactualizado.
 emoji-es.json
+
+# Lo tuyo: las apps que fijas en la barra.
+fijas.json
+fijas.json.part
+
+# Copias y capturas de andar por casa.
+*.bak*
+capturas/
+volver-a-la-isla.sh
+
+# Puente con el iPhone: en pruebas.
+iphone.py

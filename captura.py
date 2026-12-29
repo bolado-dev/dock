@@ -36,7 +36,7 @@ import gi
 gi.require_version('GdkPixbuf', '2.0')
 from gi.repository import GdkPixbuf
 
-RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "island-captura")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "dock-captura")
 # Alto de la miniatura. Se genera al doble para que no se vea blanda en
 # una pantalla HiDPI, que es justo donde se mira una captura.
 THUMB_H = 144

@@ -6,8 +6,8 @@
 # limite de reintentos evita que un fallo permanente (una dependencia
 # que desaparece) se convierta en un bucle cerrado comiendo CPU.
 
-DIR="$HOME/.config/island"
-LOG="${XDG_RUNTIME_DIR:-/tmp}/island.log"
+DIR="$HOME/.config/dock"
+LOG="${XDG_RUNTIME_DIR:-/tmp}/dock.log"
 
 # El hueco superior lo fija la propia isla al arrancar, segun
 # theme.AUTOHIDE: con auto-ocultado va a 0 y las ventanas usan la
@@ -27,19 +27,19 @@ LOG="${XDG_RUNTIME_DIR:-/tmp}/island.log"
 # El descriptor 9 queda abierto mientras viva este script, asi que el
 # candado lo sostiene el supervisor. El hijo no lo hereda (9>&- mas
 # abajo) o al morir el supervisor seguiria cerrado desde el hijo.
-LOCK="${XDG_RUNTIME_DIR:-/tmp}/island.lock"
+LOCK="${XDG_RUNTIME_DIR:-/tmp}/dock.lock"
 exec 9>"$LOCK"
 if ! flock -n 9; then
     echo "isla: ya hay otra corriendo (candado $LOCK), no arranco otra" >&2
     exit 0
 fi
 
-# Y aun asi se mata lo que haya quedado suelto: un islandd sin
+# Y aun asi se mata lo que haya quedado suelto: un dockd sin
 # supervisor (porque lo mataron a el y no al hijo) no lo ve el candado.
 # El patron va ANCLADO a proposito. Sin ^...$ casa con cualquier linea
-# de ordenes que mencione islandd.py --un grep, un editor, el shell de
+# de ordenes que mencione dockd.py --un grep, un editor, el shell de
 # quien este trasteando- y se la lleva por delante. Visto y sufrido.
-for pid in $(pgrep -f "^python3 $DIR/islandd\.py$"); do
+for pid in $(pgrep -f "^python3 $DIR/dockd\.py$"); do
     [ "$pid" != "$$" ] && kill "$pid" 2>/dev/null
 done
 sleep 0.3
@@ -47,7 +47,7 @@ sleep 0.3
 fails=0
 while [ "$fails" -lt 10 ]; do
     start=$(date +%s)
-    python3 "$DIR/islandd.py" 9>&- >>"$LOG" 2>&1
+    python3 "$DIR/dockd.py" 9>&- >>"$LOG" 2>&1
     end=$(date +%s)
     # Si aguanto mas de 30 s, no es un fallo de arranque: se reinicia
     # con el contador a cero.

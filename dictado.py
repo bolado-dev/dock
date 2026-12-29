@@ -39,11 +39,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
 import sources
 
-RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "island-dictado")
+RUN = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "dock-dictado")
 PIDF = os.path.join(RUN, "pid")
 WAV = os.path.join(RUN, "audio.wav")
 
-# Con ISLAND_DEBUG se escribe una linea por fase con el tiempo que
+# Con DOCK_DEBUG se escribe una linea por fase con el tiempo que
 # costo. Es la unica forma de saber donde se va el retardo entre soltar
 # la tecla y ver el texto: el que graba es un proceso suelto sin
 # terminal a la que quejarse.
@@ -51,7 +51,7 @@ TRAZA = os.path.join(RUN, "traza.log")
 
 
 def traza(que, t0):
-    if not os.environ.get("ISLAND_DEBUG"):
+    if not os.environ.get("DOCK_DEBUG"):
         return
     try:
         with open(TRAZA, "a") as fh:
@@ -60,7 +60,7 @@ def traza(que, t0):
         pass
 
 
-NOMBRE_FLUJO = "island-dictado"
+NOMBRE_FLUJO = "dock-dictado"
 RATE = 16000                 # lo que quiere whisper; remuestrear seria peor
 CHUNK = 0.08                 # cada cuanto se manda un nivel a la isla
 SILENCIO_DB = -50.0          # suelo de la onda

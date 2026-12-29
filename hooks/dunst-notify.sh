@@ -15,6 +15,6 @@ EXTRA=$(dunstctl history 2>/dev/null \
         | jq -r '.data[0][0] | ((.urls.data // "") + " " + (.stack_tag.data // ""))' \
           2>/dev/null)
 
-exec "$HOME/.config/island/island-send" notify \
+exec "$HOME/.config/dock/dock-send" notify \
      --app "${APP:-$SUM}" --title "$SUM" --body "${BODY:-$SUM}" \
      --urgency "${URG:-normal}" --icon "$ICON" --hint "$EXTRA"

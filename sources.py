@@ -44,6 +44,7 @@ class SystemInfo(object):
         self.battery = 100
         self.charging = False
         self.wifi = False
+        self.senal = 1.0          # 0..1
         self.ip = ""
         self.vpn_ip = ""
         self.volume = 100
@@ -87,6 +88,7 @@ class SystemInfo(object):
 
         # operstate dice si el enlace esta arriba sin lanzar procesos
         self.wifi = _read("/sys/class/net/%s/operstate" % C.IFACE_WIFI) == "up"
+        self.senal = self._senal()
         self.ip = self._addr(C.IFACE_WIFI)
         self.vpn_ip = self._addr(C.IFACE_VPN)
 
@@ -105,6 +107,18 @@ class SystemInfo(object):
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
         return True
+
+    def _senal(self):
+        """Fuerza de la wifi, 0..1. El nucleo da los dBm en un fichero."""
+        for linea in _read("/proc/net/wireless").split("\n"):
+            if linea.strip().startswith(C.IFACE_WIFI + ":"):
+                try:
+                    dbm = float(linea.split()[3])
+                except (IndexError, ValueError):
+                    break
+                # -50 es plena, -90 es casi nada.
+                return max(0.05, min(1.0, (dbm + 90.0) / 40.0))
+        return 1.0
 
     def _addr(self, iface):
         """IPv4 de una interfaz por ioctl, sin lanzar 'ip'.
@@ -1232,7 +1246,7 @@ class Micro(object):
                 # El dictado de la propia isla no cuenta: ya tiene su
                 # tarjeta con la onda, y avisar ahi de que el microfono
                 # esta abierto seria decir dos veces lo mismo.
-                if self._nombre != "island-dictado":
+                if self._nombre != "dock-dictado":
                     self.capturando[self._id] = self._nombre or "algo"
             else:
                 self.capturando.pop(self._id, None)
@@ -1244,14 +1258,14 @@ class Micro(object):
 # dictado, las capturas. Un FIFO y no un socket porque los que escriben
 # son scripts de una linea, y "echo > fifo" es algo que sabe hacer
 # cualquiera.
-FIFO = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "island.fifo")
+FIFO = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "dock.fifo")
 
 
 def enviar_evento(**campos):
     """Mete un evento en el FIFO de la isla.
 
     Lo usan los ayudantes que corren como proceso suelto (el dictado y
-    las capturas) sin pasar por `island-send`: durante una grabacion
+    las capturas) sin pasar por `dock-send`: durante una grabacion
     esto se llama doce veces por segundo, y lanzar un interprete de
     Python por cada nivel costaria mas que grabar.
 
@@ -1389,6 +1403,7 @@ class Player(object):
         self.artist = ""
         self.title = ""
         self.art_url = ""
+        self.nombre = ""          # que programa suena, segun MPRIS
         self.available = shutil.which("playerctl") is not None
         if self.available:
             self.start()
@@ -1397,7 +1412,8 @@ class Player(object):
         try:
             self.proc = subprocess.Popen(
                 ["playerctl", "--follow", "metadata", "--format",
-                 "{{status}}\t{{artist}}\t{{title}}\t{{mpris:artUrl}}"],
+                 "{{status}}\t{{artist}}\t{{title}}\t{{mpris:artUrl}}"
+                 "\t{{playerName}}"],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 text=True, bufsize=1)
         except OSError:
@@ -1412,8 +1428,9 @@ class Player(object):
         line = src.readline()
         if not line:
             return False
-        parts = (line.rstrip("\n").split("\t") + ["", "", "", ""])[:4]
-        self.status, self.artist, self.title, self.art_url = parts
+        parts = (line.rstrip("\n").split("\t") + [""] * 5)[:5]
+        (self.status, self.artist, self.title, self.art_url,
+         self.nombre) = parts
         self.on_change()
         return True
 
@@ -1433,7 +1450,7 @@ def vpn_label():
 
 # ------------------------------------------------------- iconos e imagenes
 
-ART_CACHE = os.path.expanduser("~/.cache/island/art")
+ART_CACHE = os.path.expanduser("~/.cache/dock/art")
 # Iconos ya resueltos. Con tope: la clave lleva la ruta, y Chrome
 # escribe el icono de CADA notificacion web en un temporal distinto, asi
 # que sin limite la cache crece una entrada por notificacion recibida y
@@ -1550,8 +1567,8 @@ def fetch_art(url, size, done):
 
 # ------------------------------------------------- identificacion de apps web
 
-RULES_PATH = os.path.expanduser("~/.config/island/apps.json")
-FAVICON_CACHE = os.path.expanduser("~/.cache/island/favicons")
+RULES_PATH = os.path.expanduser("~/.config/dock/apps.json")
+FAVICON_CACHE = os.path.expanduser("~/.cache/dock/favicons")
 _rules = {"mtime": 0, "data": []}
 
 
@@ -1761,6 +1778,19 @@ def _parse_desktop(path, lang):
             (data.get("Keywords[%s]" % lang) or data.get("Keywords", "")))
 
 
+def apps_mtime():
+    """Firma de los directorios de .desktop: cambia al instalar o quitar
+    una aplicacion. Son tres stat, asi que se puede comprobar cada vez
+    que se abre el lanzador sin notarlo."""
+    out = []
+    for d in APP_DIRS:
+        try:
+            out.append(os.stat(d).st_mtime_ns)
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
 def scan_apps():
     """Indice de aplicaciones instaladas.
 
@@ -1820,7 +1850,7 @@ def match_apps(apps, query, limit=6):
 
 # ------------------------------------------------- frecuencia de uso
 
-FREC_PATH = os.path.expanduser("~/.cache/island/frecency.json")
+FREC_PATH = os.path.expanduser("~/.cache/dock/frecency.json")
 _frec = None
 
 
@@ -2229,20 +2259,20 @@ TERMINALES = frozenset((
 
 
 def _traza_pegar(msg):
-    """Con ISLAND_DEBUG, apunta como fue el pegado.
+    """Con DOCK_DEBUG, apunta como fue el pegado.
 
     El que pega es un hilo sin terminal a la que quejarse, y sin esto no
     hay forma de saber si un emoji que no aparecio se quedo en el
     portapapeles, se fue a otra ventana o se intento teclear.
     """
-    if not os.environ.get("ISLAND_DEBUG"):
+    if not os.environ.get("DOCK_DEBUG"):
         return
     try:
         # El mismo fichero que usa el dictado: el pegado es la ultima
         # fase de lo que el dictado ya traza, y partirlo en dos ficheros
         # obligaria a cruzarlos a mano para leer un ciclo entero.
         carpeta = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"),
-                               "island-dictado")
+                               "dock-dictado")
         os.makedirs(carpeta, exist_ok=True)
         with open(os.path.join(carpeta, "traza.log"), "a") as f:
             f.write("%.3f pegar: %s\n" % (time.time(), msg))

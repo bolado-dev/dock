@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Cliente: manda un evento a la isla.
 
-  island-send volume --value 45
-  island-send notify --app Discord --body "nos vemos a las 8"
-  island-send dismiss --target notify
-  island-send dictado --state oyendo --value 0.4
-  island-send captura --path foto.png --thumb mini.png --text "1280 x 720"
-  island-send tiempo --target temp --value 1500      # 25 min
-  island-send tiempo --target pomo --state play
+  dock-send volume --value 45
+  dock-send notify --app Discord --body "nos vemos a las 8"
+  dock-send dismiss --target notify
+  dock-send dictado --state oyendo --value 0.4
+  dock-send captura --path foto.png --thumb mini.png --text "1280 x 720"
+  dock-send tiempo --target temp --value 1500      # 25 min
+  dock-send tiempo --target pomo --state play
 """
 import json, os, sys, argparse
 
-FIFO = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "island.fifo")
+FIFO = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "dock.fifo")
 p = argparse.ArgumentParser()
 p.add_argument("kind")
 for f in ("app", "title", "body", "artist", "urgency", "target", "ip", "icon",

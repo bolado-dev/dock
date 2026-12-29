@@ -139,7 +139,7 @@ class Servidor(object):
     """Toma el nombre de D-Bus y convierte cada llamada en un evento.
 
     El evento tiene la MISMA forma que el que llega por la tuberia
-    (island-send), asi que la isla no tiene que saber de donde vino.
+    (dock-send), asi que la isla no tiene que saber de donde vino.
     """
 
     def __init__(self, al_llegar, lado=52):
@@ -195,7 +195,7 @@ class Servidor(object):
         nid = int(reemplaza) or self._nuevo_id()
 
         # Los OSD de volumen y brillo tienen su propia pildora en la
-        # isla: los scripts llaman a island-send y dejan notify-send de
+        # isla: los scripts llaman a dock-send y dejan notify-send de
         # respaldo por si la isla no esta. Si llegan los dos, se veria
         # el mando y ademas una tarjeta diciendo lo mismo.
         if (app or "").strip().lower() in C.NOTIS_IGNORA:

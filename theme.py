@@ -1,3 +1,4 @@
+import os
 import config as C
 # -*- coding: utf-8 -*-
 """Constantes visuales de la isla.
@@ -33,6 +34,8 @@ ORANGE   = (1.000, 0.624, 0.039)     # systemOrange
 SURF_1   = (0.085, 0.085, 0.090)     # chip en reposo       ~rgb(22,22,23)
 SURF_2   = (0.180, 0.180, 0.190)     # pista del deslizador ~rgb(46,46,48)
 HOVER_A  = 0.12                      # alfa del realce de hover
+# En la barra: "raya", "crece", "luz", "borde", "foco" o "caja".
+HOVER_BARRA = "raya"
 FIELD_A  = 0.07                      # alfa del fondo de un campo
 
 # --------------------------------------------------------------- metrica
@@ -104,57 +107,25 @@ GAP_ROW   = 20        # separacion vertical entre filas de un panel
 # queden alineados en la misma vertical.
 COL_MARK  = 22
 
-# Indicador de escritorios: una pista de huecos IGUALES con una
-# pildora azul que se desliza entre ellos. Huecos iguales es lo que
-# permite que la pildora viaje a velocidad constante y que las zonas
-# pulsables no se muevan al cambiar de escritorio.
-SEG_SLOT  = 15        # ancho de cada hueco
-SEG_GAP   = 5         # separacion entre huecos
-SEG_BAR   = 8         # ancho de la marca de un escritorio no activo
-SEG_H     = 6         # grosor de ocupado
-SEG_H_OFF = 4         # grosor de vacio
-
-# Animar o no el salto de la pildora al cambiar de escritorio.
-#
-# A False la pildora ya esta colocada cuando el notch acaba de bajar.
-# El cambio de escritorio lo decides tu y lo acabas de pulsar: no hay
-# nada que anunciar, y ver la pildora cruzando por encima de los
-# escritorios de en medio distrae mas de lo que informa. El despliegue
-# del notch ya es aviso de sobra.
-#
-# A True vuelve a deslizarse con muelle (ver SP_WS_* mas abajo).
-WS_ANIM   = False
-SP_WS_RESP = 0.32     # periodo del muelle, si WS_ANIM esta a True
-SP_WS_DAMP = 0.82
-
-# En cambio, la pildora SI crece al llegar: aparece como un punto del
-# tamano de los demas y se estira hasta su ancho. Es la confirmacion de
-# que el cambio ha ocurrido, pero ocurre DONDE vas, no por el camino, asi
-# que no arrastra la mirada por los escritorios de en medio.
-#
-# Amortiguacion casi critica: crece y para, sin rebotar. Con rebote el
-# gesto se lee como un golpe; sin el, como que el punto se abre. Y el
-# periodo es largo para que el estiramiento tenga fotogramas suficientes
-# y no parezca un cambio de tamano seco.
-#
-# Ademas la pildora entra con un fundido: al cambiar de escritorio
-# aparece de golpe en el hueco nuevo, y llegar en azul pleno era lo mas
-# brusco de todo el gesto, mas que el rebote. No arranca transparente
-# del todo (POP_ALFA_MIN) para que no parezca que parpadea.
-WS_POP      = True
-SP_POP_RESP = 0.42
+# Escritorios: casillas numeradas en dos filas. Dos casillas y su hueco
+# miden casi lo que un icono (DK_ICONO), para que todo vaya a una altura.
+WS_LADO   = 33
+WS_HUECO  = 8
+WS_R      = 10
+WS_ESCALA = 0.55      # tamano con que nace la azul en el que se activa
+# Casi critica: se abre y para, sin rebote.
+SP_POP_RESP = 0.36
 SP_POP_DAMP = 0.95
-POP_ALFA_MIN = 0.30
 
 # Altura de ventana: tiene que caber el panel MAS ALTO, que ahora es el
 # lanzador (campo de busqueda + cinco filas de 54px = ~426px), no la
 # lista de wifi. Con 460 el lanzador salia cortado por abajo.
 # La ventana sobrante es transparente y deja pasar
 # los clics, asi que pasarse no tiene coste visual; el de dibujado se
-# evita redibujando solo la zona de la isla (ver _damage en islandd).
+# evita redibujando solo la zona de la isla (ver _damage en dockd).
 # Con el historial del portapapeles y un fragmento de codigo de tres
 # lineas seleccionado, el panel llega a 634, asi que 620 lo cortaba.
-WIN_H     = 700
+WIN_H     = 940
 
 # --------------------------------------------------------------- ritmo
 # Fotogramas por segundo. 0 = los que dé el monitor, que es lo que
@@ -179,6 +150,9 @@ FPS = 0
 # familia exacta cae a la de por defecto SIN avisar, y el fallo solo se
 # nota comparando anchos de texto.
 F_CLOCK   = ("Inter Display", "semibold", 35)
+F_RELOJ   = ("Inter Display", "semibold", 46)
+F_FECHA   = ("Inter",         "medium",   23)
+F_WS      = ("Inter",         "semibold", 19)
 F_BODY    = ("Inter Display", "medium",   26)
 F_SMALL   = ("Inter",         "medium",   22)
 F_TITLE   = ("Inter Display", "semibold", 27)
@@ -225,7 +199,7 @@ G_MENOS   = "\uf068"
 # cuatro chips de texto ocupaban 658px de ancho, mas que el propio
 # notch en reposo. El chip activo (o el senalado) si muestra su
 # nombre al lado, asi que no se pierde legibilidad.
-# Nombre del SVG de Solar por perfil (ver ~/.config/island/icons).
+# Nombre del SVG de Solar por perfil (ver ~/.config/dock/icons).
 G_PROF = {
     "auto":                "prof-auto",   # sincronizacion: sigue al cargador
     "performance":         "prof-perf",   # cohete
@@ -265,7 +239,7 @@ F_HERO = ("Inter Display", "semibold", 32)
 # Conjunto de iconos en uso.
 #
 # A False se usan los glifos de Nerd Font (lo de siempre). A True, los
-# SVG de Solar de ~/.config/island/icons. La tabla de abajo traduce el
+# SVG de Solar de ~/.config/dock/icons. La tabla de abajo traduce el
 # nombre interno al glifo, asi que el interruptor cambia TODO el
 # escritorio sin tocar ni una sola llamada.
 # ---------------------------------------------------------------------
@@ -451,20 +425,15 @@ SP_ROLL_DAMP = 1.0
 # ---------------------------------------------------------------------
 # El panel del reloj: calendario, cronometro, temporizador y pomodoro.
 #
-# Las cuatro pestanas comparten ANCHO, y el que manda es el del
-# calendario (siete columnas de 46), que es el mas ancho de los cuatro.
-# Compartirlo es lo que permite cambiar de pestana sin que la isla de un
-# salto a lo ancho: lo unico que se mueve es el alto. Y todo lo demas
-# --celdas, atajos, barra- se divide a partir de ese ancho, para que
-# ninguna fila sobresalga de otra.
+# El tamano del panel lo pone el calendario (calendario.ANCHO y ALTO);
+# este es el ancho de los mandos de las otras tres, que van centrados.
 # ---------------------------------------------------------------------
-REL_ANCHO = 7 * 46
+REL_ANCHO = 520
 REL_GAP   = 14
-REL_CELDA = (REL_ANCHO - 3 * REL_GAP) // 4   # 70: cuatro pestanas justas
-REL_TAB_H = 54
-REL_BTN_H = 60
-REL_PRE   = (REL_ANCHO - 4 * REL_GAP) // 5   # 53: cinco atajos de minutos
-REL_PRE_H = 50
+REL_CELDA = (REL_ANCHO - 3 * REL_GAP) // 4
+REL_BTN_H = 68
+REL_PRE   = (REL_ANCHO - 4 * REL_GAP) // 5   # cinco atajos de minutos
+REL_PRE_H = 58
 REL_BARRA = 10
 REL_RADIO = 20        # esquinas de los mandos: capsula, no circulo
 
@@ -476,11 +445,10 @@ REL_TABS = (
     ("pomo",  "pomo",  "Pomodoro"),
 )
 
-# Las cifras grandes. 64 px es lo mas grande que deja "88:88:88" (280
-# px) dentro del ancho del calendario; las centesimas van a la mitad,
-# porque son el dato que NO se lee, solo se ve correr.
-F_CRONO = ("Inter Display", "semibold", 64)
-F_CENT  = ("Inter Display", "semibold", 34)
+# Las cifras grandes; las centesimas van a menos de la mitad, porque son
+# el dato que NO se lee, solo se ve correr.
+F_CRONO = ("Inter Display", "light", 120)
+F_CENT  = ("Inter Display", "light", 52)
 
 # El color dice en que fase va el pomodoro sin tener que leer: azul es
 # trabajar, verde es parar. Es el mismo criterio que el resto de la
@@ -635,9 +603,9 @@ G_SEND       = ""
 # 24 y no 20 porque el notch mide 34 de alto y el anillo tiene que
 # respirar; 3,2 de grosor es lo mas fino que sigue leyendose a un metro
 # de la pantalla, que es desde donde se mira esto.
-CARGA_D      = 28
-CARGA_GROSOR = 3.0
-CARGA_HUECO  = 3.2
+CARGA_D      = 36
+CARGA_GROSOR = 4.2
+CARGA_HUECO  = 3.0
 # Memoria a partir de la cual la columna se pone en rojo. Por debajo es
 # un dato; por encima es el aviso de que la maquina va a empezar a
 # tirar de intercambio, que es de donde salen los tirones.
@@ -668,7 +636,7 @@ MS_LENTO = 33
 # no se reconstruye al moverlo: su realce lo pinta el rectangulo que se
 # desliza, que lee sus muelles en vivo.
 PANELES_HOVER = ("launcher", "emoji", "portapapeles",
-                 "wallpaper", "battery")
+                 "wallpaper", "battery", "hack-sel")
 
 # Con que rapidez lo pintado alcanza a lo medido. Es una persecucion
 # por segundo, no por fotograma: a 8 el valor nuevo esta puesto en algo
@@ -704,3 +672,47 @@ WALL_TH_ALFA  = 0.55                           # los no señalados
 WALL_CELDA_W = WALL_TH_SEL_W + 8
 WALL_CELDA_H = WALL_TH_SEL + 20
 WALL_ANCHO = WALL_COLS * WALL_CELDA_W
+
+
+# ---------------------------------------------------------------------
+# Dock: la fila de aplicaciones
+#
+# El dock en reposo lleva los iconos en el centro, el reloj a la
+# izquierda y el estado a la derecha. Todo lo demas (tarjetas, paneles)
+# es identico al notch, solo que cuelga del borde de abajo.
+# ---------------------------------------------------------------------
+DK_ICONO    = 76      # lado del icono en reposo
+DK_LUPA     = 1.38    # cuanto crece el que esta bajo el raton (1 = nada)
+DK_ALCANCE  = 2.3     # hasta cuantos iconos de distancia llega la lupa
+DK_HUECO    = 16      # separacion entre iconos
+DK_SUP      = 15
+DK_INF      = 23      # aqui dentro va la marca de "abierta"
+DK_NOMBRE_H   = 46    # la pildora con el nombre, sobre el icono
+DK_NOMBRE_SEP = 26    # y su distancia a la barra (cabe la lupa)
+DK_SEP      = 26      # hueco del separador fijas | abiertas
+DK_GRUPO    = 34      # aire entre los iconos y los lados
+DK_SALTO    = 26      # bote del icono al lanzar
+DK_SALTO_S  = 8       # deja de botar aunque no haya salido ventana
+DK_MENU_W   = 460
+DK_MENU_MAX = 7       # ventanas listadas como mucho
+H_DOCK      = DK_SUP + DK_ICONO + DK_INF
+# Todo lo que se abre flota encima de la barra, que no se mueve.
+FLOTA_SEP   = 7       # aire entre el panel y la barra
+FLOTA_R     = 38      # esquinas del panel
+FLOTA_BORDE = 0.10    # filo claro: negro sobre fondo oscuro no se ve
+EST_PX      = 34      # iconos de estado, a la derecha
+EST_SEP     = 26      # y el aire entre ellos
+FLOTA_SUBE  = 22      # lo que sube al aparecer
+AVISO_W     = 1500    # ventana de los avisos, arriba y centrada
+AVISO_H     = 460
+
+# El recuadro del centro (volumen, brillo, cargador). El desenfoque de
+# detras lo pone picom; aqui solo va el velo.
+HUD_LADO  = 360
+HUD_R     = 44        # esquinas
+HUD_MARGEN = 40       # cuanto mira alrededor para desenfocar
+HUD_GRANO  = 14       # menos = mas borroso
+HUD_ENTRA  = 0.26     # periodo del fundido al aparecer
+HUD_SALE   = 0.50     # y al irse, mas lento
+HUD_FONDO = (0.10, 0.10, 0.11, 0.58)
+F_HUD     = ("Iosevka Nerd Font", "normal", 128)

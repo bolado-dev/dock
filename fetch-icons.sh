@@ -77,7 +77,7 @@ dest = os.path.join(sys.argv[1], "icons")
 os.makedirs(dest, exist_ok=True)
 BASE = "https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/%s.svg"
 # alias de sources.IAS -> nombre del icono en simple-icons
-QUIERO = {"ia-claude": "claude", "ia-gemini": "googlegemini"}
+QUIERO = {"ia-claude": "claude", "ia-gemini": "googlegemini", "htb": "hackthebox"}
 for alias, nombre in QUIERO.items():
     try:
         svg = urllib.request.urlopen(BASE % nombre, timeout=60).read().decode()

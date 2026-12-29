@@ -36,10 +36,40 @@ def _run(args, timeout=8):
 
 # ---------------------------------------------------------------- audio
 
+_vol_pide = None                # el ultimo nivel pedido y aun sin poner
+_vol_hilo = False
+_vol_llave = threading.Lock()
+
+
 def set_volume(frac):
-    frac = max(0.0, min(1.0, frac))
-    _run(["wpctl", "set-mute", SINK, "0"], 2)
-    _run(["wpctl", "set-volume", "-l", "1.0", SINK, "%.2f" % frac], 2)
+    """Pone el volumen sin esperar.
+
+    Arrastrando llegan decenas de niveles por segundo y cada uno son dos
+    procesos: en el hilo del dibujo, la barra iba a tirones. Un solo hilo
+    pone siempre el ultimo pedido y se salta los intermedios.
+    """
+    global _vol_pide, _vol_hilo
+    with _vol_llave:
+        _vol_pide = max(0.0, min(1.0, frac))
+        if _vol_hilo:
+            return
+        _vol_hilo = True
+    threading.Thread(target=_vol_pon, daemon=True).start()
+
+
+def _vol_pon():
+    global _vol_pide, _vol_hilo
+    mudo = True
+    while True:
+        with _vol_llave:
+            frac, _vol_pide = _vol_pide, None
+            if frac is None:
+                _vol_hilo = False
+                return
+        if mudo:
+            _run(["wpctl", "set-mute", SINK, "0"], 2)
+            mudo = False
+        _run(["wpctl", "set-volume", "-l", "1.0", SINK, "%.2f" % frac], 2)
 
 
 def toggle_mute():

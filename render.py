@@ -685,6 +685,160 @@ class Columnas(object):
             x += self.w + self.gap
 
 
+class Simbolo(object):
+    """Los iconos de estado de la barra, dibujados a mano.
+
+    Un solo juego: mismo grosor, remates redondos y misma altura optica.
+    Lo que esta "sin encender" (las ondas que el volumen no alcanza, los
+    arcos de una wifi floja) no desaparece, se queda tenue: el icono no
+    cambia de forma y el nivel se lee de reojo.
+    """
+    def __init__(self, cual, px, color, nivel=1.0, on=True):
+        self.cual, self.px, self.color = cual, px, color
+        self.nivel, self.on = nivel, on
+
+    def size(self, cr):
+        return self.px * {"vol": 1.12, "wifi": 1.16}.get(self.cual, 1.0), \
+            self.px
+
+    def draw(self, cr, x, cy, a):
+        w, h = self.size(cr)
+        cr.save()
+        cr.new_path()
+        cr.translate(x, cy - h / 2.0)
+        cr.scale(self.px / 100.0, self.px / 100.0)
+        cr.set_line_width(9.5)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_join(cairo.LINE_JOIN_ROUND)
+        # En su propia capa: el hueco de la tacha borra, y sin capa
+        # borraria tambien el fondo sobre el que se dibuja.
+        cr.push_group()
+        getattr(self, "_" + self.cual)(cr, a)
+        cr.pop_group_to_source()
+        cr.paint()
+        cr.restore()
+
+    def _tinta(self, cr, a, viva=True):
+        cr.set_source_rgba(*self.color, a * (1.0 if viva else 0.26))
+
+    def _tacha(self, cr, a, x1, y1, x2, y2):
+        """La raya de "apagado", con su hueco para que no se empaste."""
+        cr.move_to(x1, y1)
+        cr.line_to(x2, y2)
+        cr.save()
+        cr.set_operator(cairo.OPERATOR_DEST_OUT)
+        cr.set_line_width(26)
+        cr.set_source_rgba(0, 0, 0, 1)
+        cr.stroke_preserve()
+        cr.restore()
+        self._tinta(cr, a)
+        cr.stroke()
+
+    def _vol(self, cr, a):
+        self._tinta(cr, a)
+        cr.move_to(8, 38)
+        cr.line_to(23, 38)
+        cr.line_to(45, 19)
+        cr.line_to(45, 81)
+        cr.line_to(23, 62)
+        cr.line_to(8, 62)
+        cr.close_path()
+        cr.fill_preserve()
+        cr.stroke()
+        for i, r in enumerate((17, 34, 51)):
+            self._tinta(cr, a, self.on and self.nivel > (0.0, 0.34, 0.67)[i])
+            cr.arc(51, 50, r, -0.80, 0.80)
+            cr.stroke()
+        if not self.on:
+            self._tacha(cr, a, 14, 10, 92, 90)
+
+    def _wifi(self, cr, a):
+        cx, cy = 58, 83
+        cr.set_line_width(11.5)
+        self._tinta(cr, a, self.on)
+        cr.arc(cx, cy - 2, 9, 0, 2 * math.pi)
+        cr.fill()
+        for i, r in enumerate((29, 50, 71)):
+            self._tinta(cr, a, self.on and self.nivel > (0.0, 0.40, 0.66)[i])
+            cr.arc(cx, cy, r, -math.pi / 2 - 0.78, -math.pi / 2 + 0.78)
+            cr.stroke()
+        if not self.on:
+            self._tacha(cr, a, 18, 12, 98, 90)
+
+    def _energia(self, cr, a):
+        self._tinta(cr, a)
+        cr.arc(50, 54, 37, -math.pi / 2 + 0.62, 1.5 * math.pi - 0.62)
+        cr.stroke()
+        cr.move_to(50, 8)
+        cr.line_to(50, 48)
+        cr.stroke()
+
+
+class Pila(object):
+    """La bateria como en el iPhone: la cifra va DENTRO.
+
+    El cuerpo se llena con el nivel y el numero cambia de tinta justo
+    por donde corta el relleno, asi que se lee igual al 5 que al 95.
+    """
+    def __init__(self, pct, cargando=False, h=33, bajo=20):
+        self.pct, self.cargando, self.h = max(0, min(100, pct)), cargando, h
+        self.col = (T.GREEN if cargando else
+                    T.RED if pct <= bajo else T.FG)
+
+    def size(self, cr):
+        return self.h * 2.12, self.h
+
+    def _cifra(self, cr, x, cy, w, tinta, a):
+        t = Text(str(self.pct), ("Inter", "bold", self.h * (
+            0.60 if self.cargando and self.pct >= 100 else 0.70)), tinta,
+                 feats=TNUM)
+        tw = t.size(cr)[0]
+        rayo = self.h * 0.36 if self.cargando else 0.0
+        sep = self.h * 0.08 if rayo else 0.0
+        x0 = x + (w - tw - rayo - sep) / 2.0
+        t.draw(cr, x0, cy, a)
+        if rayo:
+            # El rayo, a la derecha de la cifra y de su misma tinta.
+            k = rayo / 10.0
+            rx, ry = x0 + tw + sep, cy - 8.5 * k
+            cr.new_path()
+            for px, py in ((6.4, 0), (0.6, 9.6), (4.6, 9.6), (3.6, 17),
+                           (9.4, 7.2), (5.4, 7.2)):
+                cr.line_to(rx + px * k, ry + py * k)
+            cr.close_path()
+            cr.set_source_rgba(*tinta, a)
+            cr.fill()
+
+    def draw(self, cr, x, cy, a):
+        h, w = self.h, self.size(cr)[0]
+        cu = w - h * 0.16                   # el cuerpo, sin el borne
+        y, r = cy - h / 2.0, h * 0.32
+        cr.new_path()
+        capsule(cr, x, y, cu, h, r)
+        cr.set_source_rgba(1, 1, 1, 0.26 * a)
+        cr.fill()
+        # El borne: media luna separada un pelo del cuerpo.
+        cr.arc(x + cu + h * 0.045, cy, h * 0.135, -math.pi / 2, math.pi / 2)
+        cr.close_path()
+        cr.set_source_rgba(1, 1, 1, (1.0 if self.pct >= 100 else 0.36) * a)
+        cr.fill()
+        corte = x + cu * self.pct / 100.0
+        for x1, x2, lleno in ((x, corte, True), (corte, x + cu, False)):
+            if x2 - x1 < 0.5:
+                continue
+            cr.save()
+            cr.rectangle(x1, y, x2 - x1, h)
+            cr.clip()
+            if lleno:
+                capsule(cr, x, y, cu, h, r)
+                cr.set_source_rgba(*self.col, a)
+                cr.fill()
+            tinta = ((1, 1, 1) if not lleno or self.col == T.RED
+                     else (0, 0, 0))
+            self._cifra(cr, x, cy, cu, tinta, a)
+            cr.restore()
+
+
 class Aros(object):
     """Dos arcos concentricos, como el reloj de Apple.
 
@@ -1223,7 +1377,7 @@ def _svg_surface(nombre, px):
         return s
     ruta = os.path.join(ICON_DIR, nombre + ".svg")
     if not os.path.exists(ruta):
-        if os.environ.get("ISLAND_DEBUG"):
+        if os.environ.get("DOCK_DEBUG"):
             print("SVG no existe: %s" % ruta, flush=True)
         _svg_cache[clave] = False
         return False
@@ -1238,7 +1392,7 @@ def _svg_surface(nombre, px):
         surf.flush()
     except Exception as e:
         import os as _os
-        if _os.environ.get("ISLAND_DEBUG"):
+        if _os.environ.get("DOCK_DEBUG"):
             print("SVG fallo %r@%s: %s" % (nombre, px, e), flush=True)
         surf = False
     _svg_cache[clave] = surf
@@ -1281,90 +1435,62 @@ class Icon(object):
 
 
 class WsBar(object):
-    """Indicador de escritorios: pista fija mas pildora deslizante.
+    """Los escritorios: una casilla numerada por cada uno, en dos filas
+    que ocupan lo mismo de alto que un icono.
 
-    La pildora azul es UN solo elemento que viaja, no el segmento
-    activo ensanchandose. Con lo segundo habia un instante con dos
-    azules a la vez mientras uno crecia y el otro menguaba, que se leia
-    como si hubiera dos escritorios activos.
-
-    Los huecos son todos IGUALES: asi la pildora recorre la misma
-    distancia por escritorio y las zonas pulsables no se mueven al
-    cambiar de uno a otro.
-
-    'pill_x' llega ya interpolado por el muelle de la isla; aqui solo
-    se dibuja donde diga.
+    Todas las casillas son IGUALES, asi que las zonas pulsables no se
+    mueven al cambiar. La azul se abre en el escritorio nuevo mientras
+    la del anterior se cierra, con el mismo avance 'k' (0..1) en las
+    dos: no viaja por encima de los de en medio.
     """
-    def __init__(self, estados, pill_x, pill_w=None, prev_x=None,
-                 slot_h=18, tag_pref="ws:"):
+    def __init__(self, estados, activo, k=1.0, previo=None, tag_pref="ws:"):
         self.estados = estados          # 'free' | 'occupied' | 'urgent'
-        self.pill_x = pill_x
-        # Ancho actual de la pildora, en pixeles. Al cambiar de
-        # escritorio arranca en el de un punto normal y crece hasta el
-        # suyo, de modo que se lee como "el punto de ese escritorio se
-        # estira".
-        self.pill_w = T.SEG_SLOT if pill_w is None else pill_w
-        # Hueco que acaba de dejar, para apagarlo con el mismo gesto
-        # invertido en vez de que desaparezca de golpe.
-        self.prev_x = prev_x
-        self.slot_h, self.tag_pref = slot_h, tag_pref
-
-    @staticmethod
-    def paso():
-        return T.SEG_SLOT + T.SEG_GAP
+        self.activo, self.previo = activo, previo
+        self.k = max(0.0, min(1.0, k))
+        self.tag_pref = tag_pref
+        n = len(estados)
+        self.cols = n if n <= 3 else (n + 1) // 2
 
     def size(self, cr):
         n = len(self.estados)
         if not n:
-            return 0, self.slot_h
-        return n * T.SEG_SLOT + (n - 1) * T.SEG_GAP, self.slot_h
+            return 0, T.WS_LADO
+        filas = -(-n // self.cols)
+        p = T.WS_LADO + T.WS_HUECO
+        return self.cols * p - T.WS_HUECO, filas * p - T.WS_HUECO
+
+    def _azul(self, cr, cx, cy, k, a):
+        if k <= 0.0:
+            return
+        l = T.WS_LADO * (T.WS_ESCALA + (1.0 - T.WS_ESCALA) * k)
+        capsule(cr, cx - l / 2.0, cy - l / 2.0, l, l,
+                T.WS_R * l / T.WS_LADO)
+        cr.set_source_rgba(*T.ACCENT, a * k)
+        cr.fill()
 
     def draw(self, cr, x, cy, a):
+        L, p = T.WS_LADO, T.WS_LADO + T.WS_HUECO
+        y = cy - self.size(cr)[1] / 2.0
         for i, estado in enumerate(self.estados):
-            sx = x + i * self.paso()
+            sx, sy = x + (i % self.cols) * p, y + (i // self.cols) * p
+            mx, my = sx + L / 2.0, sy + L / 2.0
             if self.tag_pref:
-                _record(self.tag_pref + str(i), sx + T.SEG_SLOT / 2.0, cy,
-                        T.SEG_SLOT, self.slot_h, pad=6)
-            if estado == "urgent":
-                col, h = T.RED, T.SEG_H
-            elif estado == "occupied":
-                col, h = T.FG, T.SEG_H
-            else:
-                col, h = T.DIM2, T.SEG_H_OFF
-            bx = sx + (T.SEG_SLOT - T.SEG_BAR) / 2.0
-            capsule(cr, bx, cy - h / 2.0, T.SEG_BAR, h, h / 2.0)
-            cr.set_source_rgba(*col, a)
+                _record(self.tag_pref + str(i), sx, my, L, L,
+                        pad=T.WS_HUECO / 2.0, radius=T.WS_R + 3)
+            fondo, col = {
+                "urgent": ((*T.RED, 1.0), T.FG),
+                "occupied": ((1, 1, 1, 0.20), T.FG),
+            }.get(estado, ((1, 1, 1, 0.07), T.DIM2))
+            capsule(cr, sx, sy, L, L, T.WS_R)
+            cr.set_source_rgba(*fondo[:3], fondo[3] * a)
             cr.fill()
-
-        # La pildora va ENCIMA y tapa la marca del escritorio en el que
-        # esta, asi que la pista se dibuja sin tratar al activo como un
-        # caso aparte.
-        #
-        # Crece desde el ancho de un punto hasta el suyo, centrada en el
-        # hueco: asi el estiramiento sale de los dos lados a la vez y no
-        # parece que empuje hacia la derecha.
-        pw = max(T.SEG_H, self.pill_w)
-        # El fundido va atado al crecimiento, no a un muelle aparte: asi
-        # no pueden desacompasarse y hace falta un estado menos.
-        k = (pw - T.SEG_BAR) / float(max(1e-6, T.SEG_SLOT - T.SEG_BAR))
-        k = max(0.0, min(1.0, k))
-
-        # Salida: el hueco anterior hace el gesto al reves, encogiendo y
-        # apagandose con el MISMO avance. Al cambiar de escritorio la
-        # pildora desaparecia de golpe de donde estaba, que era el
-        # momento mas brusco que quedaba.
-        if self.prev_x is not None and k < 0.999:
-            sw = T.SEG_SLOT - (T.SEG_SLOT - T.SEG_BAR) * k
-            sx = x + self.prev_x + (T.SEG_SLOT - sw) / 2.0
-            capsule(cr, sx, cy - T.SEG_H / 2.0, sw, T.SEG_H, T.SEG_H / 2.0)
-            cr.set_source_rgba(*T.ACCENT, a * (1.0 - k))
-            cr.fill()
-
-        px = x + self.pill_x + (T.SEG_SLOT - pw) / 2.0
-        alfa = T.POP_ALFA_MIN + (1.0 - T.POP_ALFA_MIN) * k
-        capsule(cr, px, cy - T.SEG_H / 2.0, pw, T.SEG_H, T.SEG_H / 2.0)
-        cr.set_source_rgba(*T.ACCENT, a * alfa)
-        cr.fill()
+            if i == self.activo:
+                self._azul(cr, mx, my, self.k, a)
+                col = T.FG
+            elif i == self.previo:
+                self._azul(cr, mx, my, 1.0 - self.k, a)
+            t = Text(str(i + 1), T.F_WS, col, feats=TNUM)
+            t.draw(cr, mx - t.size(cr)[0] / 2.0, my, a)
 
 
 class Wave(object):

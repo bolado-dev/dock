@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Dynamic Island para bspwm.
+"""Dock para bspwm, con todo lo que hace la isla.
 
-Una sola ventana transparente a todo el ancho, pegada arriba. Dentro se
+Una sola ventana transparente a todo el ancho, pegada abajo. Dentro se
 dibuja la capsula con cairo a 60fps. No se redimensiona la ventana X11
 al expandirse: la ventana es siempre igual de grande y lo que cambia es
 el dibujo. Redimensionar una ventana X11 no lo anima el compositor y se
@@ -34,6 +34,13 @@ import controls
 import notificaciones
 import tiempos
 import config as C
+import hacking
+import reloj
+import calendario
+import ventanas
+from bandeja import Bandeja, Reposo
+from piezas import Pieza, Realce, RealceBarra
+from hud import Hud
 
 
 # Sin esto, strftime usa la locale C y la fecha saldria "Sun 15 Nov".
@@ -120,7 +127,7 @@ class Activity(object):
         return self.expires is None or now < self.expires
 
 
-class Island(Gtk.Window):
+class Dock(Gtk.Window):
 
     def __init__(self):
         super().__init__(type=Gtk.WindowType.TOPLEVEL)
@@ -140,16 +147,21 @@ class Island(Gtk.Window):
         vis = self.get_screen().get_rgba_visual()
         if vis:
             self.set_visual(vis)
-        self.set_default_size(self.W, self.H)
-        self.move(geo.x, geo.y)
+        self.top = self._ventana_avisos()
+        self.hud = Hud(self)
+        self._colocar()
+        self.get_screen().connect("size-changed", self._colocar)
+        self.get_screen().connect("monitors-changed", self._colocar)
 
-        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK
+        self.add_events(Gdk.EventMask.SCROLL_MASK
+                     | Gdk.EventMask.BUTTON_PRESS_MASK
                         | Gdk.EventMask.BUTTON_RELEASE_MASK
                         | Gdk.EventMask.POINTER_MOTION_MASK
                         | Gdk.EventMask.LEAVE_NOTIFY_MASK
                         | Gdk.EventMask.KEY_PRESS_MASK)
         self.connect("draw", self.on_draw)
         self.connect("button-press-event", self.on_click)
+        self.connect("scroll-event", self.on_rueda)
         self.connect("button-release-event", self.on_release)
         self.connect("motion-notify-event", self.on_motion)
         self.connect("leave-notify-event", self.on_leave)
@@ -157,21 +169,25 @@ class Island(Gtk.Window):
         self.connect("key-press-event", self.on_key)
         self.connect("realize", lambda *a: self.update_input_region())
 
-        # --- animacion -------------------------------------------------
-        # El ancho responde algo mas rapido que el alto: si ambos usan el
-        # mismo periodo la expansion a tarjeta parece que "infla" en vez
-        # de desplegarse.
-        self.sp_w = Spring(600, response=0.42, damping=0.80)
-        self.sp_h = Spring(T.H_COMPACT, response=0.50, damping=0.90)
-        self.sp_fade = Spring(1.0, response=0.26, damping=1.0, escala=0.01)
+        # Tres formas independientes: la barra, el panel que flota sobre
+        # ella y los avisos, que bajan del borde de arriba en su propia
+        # ventana.
+        self.sp_bw = Spring(1300, response=0.42, damping=0.82)
+        self.realce = RealceBarra()
+        self.pan = Pieza()
+        self.avi = Pieza(vis=(0.40, 0.90))
+        self.reposo = None
+        self.ancla = None         # x sobre la que se abre el panel
+        self._pide = set()        # piezas por repintar
+        self._antes = {}          # su zona en el fotograma anterior
+        self._last_input_rect = self._last_input_avi = None
+        self._suena_delante = False
+        self._hover_en = None
+        self._win_grab = self
         self._tick_id = None
         self._exp_id = None
         self._last = time.monotonic()
 
-        # --- contenido -------------------------------------------------
-        self.content = None       # (mode, item)
-        self.prev_content = None
-        self.state_key = None
 
         # --- datos -----------------------------------------------------
         self.sys = sources.SystemInfo()
@@ -225,19 +241,19 @@ class Island(Gtk.Window):
         # el mismo instante, el ancho total no varia y el azul parece
         # DESLIZARSE hasta su sitio en vez de saltar.
         # Posicion de la pildora del indicador de escritorios.
-        self.sp_wsx = Spring(0, response=T.SP_WS_RESP, damping=T.SP_WS_DAMP)
+        self._ws = self._ws_salida = None
         # Crecimiento de la pildora al aterrizar en un escritorio.
-        self.sp_pop = Spring(T.SEG_SLOT, response=T.SP_POP_RESP,
-                             damping=T.SP_POP_DAMP)
+        self.sp_pop = Spring(1.0, T.SP_POP_RESP, T.SP_POP_DAMP, 0.01)
+        self.app_menu = None      # clave de la app con el menu abierto
         self.launch = None        # estado del lanzador de aplicaciones
         self.emo = None           # estado del selector de emoji
         self.wall = None          # estado del selector de fondos
+        self.hks = None           # y del de maquinas de Hack The Box
         self.port = None          # estado del historial del portapapeles
         self.emo_destino = {}     # ventana donde ira el emoji
         self.apps = []            # indice de .desktop (se llena en diferido)
         self.wins = []            # ventanas abiertas (se lee al abrir)
         self._drag = None
-        self._prev_dmg = (0, 0)
         self.anim = 0.0           # fase 0..1 de las animaciones ciclicas
         self._was_charging = None # para detectar el flanco de enchufado
 
@@ -246,17 +262,6 @@ class Island(Gtk.Window):
         # entre zonas. Asi el cambio de un elemento a otro es continuo
         # (como el menu de macOS) y no un parpadeo de dos estados.
         self.hover = None
-        # Resplandor: el color con el que brilla la isla por los bordes.
-        # 'glow_col' es el que se esta pintando y '_glow_obj' al que va:
-        # entre dos avisos seguidos el color VIAJA, no salta.
-        self.sp_glow = Spring(0.0, response=T.SP_GLOW_RESP,
-                              damping=T.SP_GLOW_DAMP)
-        self.glow_col = None
-        self._glow_obj = None
-        # Latido: solo en lo que AVISA. Un panel que late mientras
-        # escribes en el seria una luz parpadeando al lado del texto.
-        self._glow_pulsa = False
-        self.glow_fase = 0.0
         self._pulso_acum = 0.0
         self.pw = None            # estado del campo de contrasena
         self.resp = None          # respuesta en linea a una notificacion
@@ -265,7 +270,6 @@ class Island(Gtk.Window):
         self._blink_id = None
         self._seat = None          # captura activa (puntero/teclado)
         self._dentro = False       # el raton, encima de la isla
-        self._hover_r = R.HOVER_R  # forma del realce, la dice cada zona
         # La fase del ciclo de 1,4 s, envuelta para que los dibujos la
         # lean EN VIVO: el contenido no se reconstruye en cada fotograma.
         self.sp_anim = _Fase(self)
@@ -273,7 +277,7 @@ class Island(Gtk.Window):
         # Medidor. Sin numeros, "optimizar" es mover cosas de sitio: lo
         # que se mide es a cuantos fotogramas se va de verdad, cuanto
         # cuesta cada uno y cuantas veces se reconstruye el contenido,
-        # que es lo caro. Solo con ISLAND_DEBUG.
+        # que es lo caro. Solo con DOCK_DEBUG.
         self._prof = {"tick": 0, "draw": 0, "ms": 0.0, "max": 0.0,
                       "refresh": 0}
         self._per_ms = None        # periodo de fotograma, se calcula al usar
@@ -282,11 +286,6 @@ class Island(Gtk.Window):
         # Mas rapidos que los de la isla (0.38-0.50): el hover tiene que
         # sentirse inmediato, no "animado". Amortiguacion alta para que
         # no rebote al llegar a la zona.
-        self.sp_hx = Spring(0, response=0.20, damping=0.95)
-        self.sp_hy = Spring(0, response=0.20, damping=0.95)
-        self.sp_hw = Spring(0, response=0.20, damping=0.95)
-        self.sp_hh = Spring(0, response=0.20, damping=0.95)
-        self.sp_ha = Spring(0, response=0.16, damping=1.0, escala=0.01)
         # Entrada del indicador de dictado disponible. Con rebote (0.7):
         # es un aviso de que algo se ha encendido, y un pequeño remate
         # al llegar lo hace notar sin tener que parpadear para siempre.
@@ -298,6 +297,8 @@ class Island(Gtk.Window):
         self.sp_nivel = Spring(0.0, response=T.SP_NIVEL_RESP,
                                damping=T.SP_NIVEL_DAMP, escala=0.01)
         self._nivel_de = None      # de que es el nivel que lleva dentro
+        # Por donde va la marca de la pestana activa del reloj.
+        self.sp_tab = Spring(0.0, response=0.32, damping=0.86, escala=0.005)
         self.sp_rec = Spring(0.0, response=0.34, damping=0.70, escala=0.01)
         self._cursor_ptr = None
         self.fifo = sources.Fifo(sources.FIFO, self.on_event)
@@ -328,8 +329,14 @@ class Island(Gtk.Window):
             self.notis = notificaciones.Servidor(self.on_event,
                                                  lado=T.NOTI_AVATAR)
 
-        if os.environ.get("ISLAND_DEBUG"):
+        if os.environ.get("DOCK_DEBUG"):
             GLib.timeout_add_seconds(1, self._prof_dump)
+
+        self._hack_pedidos = set()
+        self._hack_de, self._hack_desde, self._hack_vez = None, 0.0, 0.0
+        self._hack_firma = hacking.firma()
+        self._vpn_habia = bool(self.sys._addr(C.IFACE_VPN))
+        self._vpn_min = time.monotonic()
 
         # Un unico temporizador de 1 s para reloj y enchufe: dos
         # separados despertaban el proceso el doble de veces para hacer
@@ -340,19 +347,73 @@ class Island(Gtk.Window):
         # interesa al instante, va por _poll_power, que solo lee sysfs.
         GLib.timeout_add_seconds(15, self._tick_sys)
 
+        self.bandeja = Bandeja(self._on_bandeja)
+        self.reposo = self.build_idle(self._measure_ctx())
         self.show_all()
+        self.top.show_all()
         self.refresh(initial=True)
         # Indexar 275 .desktop son ~20 ms: poco, pero no hay razon para
         # gastarlos antes de que la barra este en pantalla.
         GLib.idle_add(self._index_apps)
         # Lo fija la isla y no launch.sh: asi AUTOHIDE es la unica
         # fuente de verdad y no pueden quedar descuadrados.
-        controls.bspwm("config", "top_padding",
-                       "0" if T.AUTOHIDE else str(T.ALTO_RESERVADO))
+        controls.bspwm("config", "bottom_padding",
+                       "0" if T.AUTOHIDE else str(T.H_DOCK))
         if T.AUTOHIDE:
             GLib.timeout_add(1200, self._quiza_ocultar)
 
+    def _ventana_avisos(self):
+        w = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        w.set_app_paintable(True)
+        w.set_decorated(False)
+        w.set_resizable(False)
+        w.set_type_hint(Gdk.WindowTypeHint.DOCK)
+        w.set_keep_above(True)
+        w.set_accept_focus(False)
+        w.stick()
+        vis = w.get_screen().get_rgba_visual()
+        if vis:
+            w.set_visual(vis)
+        w.set_size_request(T.AVISO_W, T.AVISO_H)
+        w.add_events(Gdk.EventMask.SCROLL_MASK
+                     | Gdk.EventMask.BUTTON_PRESS_MASK
+                     | Gdk.EventMask.POINTER_MOTION_MASK
+                     | Gdk.EventMask.ENTER_NOTIFY_MASK
+                     | Gdk.EventMask.LEAVE_NOTIFY_MASK
+                     | Gdk.EventMask.KEY_PRESS_MASK)
+        w.connect("draw", lambda _w, cr: self._dibuja_avi(cr))
+        w.connect("button-press-event", self.on_click)
+        w.connect("scroll-event", self.on_rueda)
+        w.connect("motion-notify-event", self.on_motion)
+        w.connect("leave-notify-event", self.on_leave)
+        w.connect("key-press-event", self.on_key)
+        return w
+
+    def _colocar(self, *_a):
+        """Abajo del todo. Se repite al cambiar de resolucion: el borde
+        inferior, a diferencia del de arriba, se mueve con ella."""
+        d = Gdk.Display.get_default()
+        g = (d.get_primary_monitor() or d.get_monitor(0)).get_geometry()
+        self.W = g.width
+        self._last_input_rect = None
+        self.set_size_request(self.W, self.H)
+        self.resize(self.W, self.H)
+        self.move(g.x, g.y + g.height - self.H)
+        self.top.move(g.x + (g.width - T.AVISO_W) // 2, g.y)
+        self.hud.colocar(g)
+        self.queue_draw()
+
     # ------------------------------------------------------------ datos
+
+    def _on_bandeja(self):
+        self._al_frente()
+        act = self.activities.get("panel")
+        if act is not None and act.data.get("which") == "app":
+            it = self.bandeja.busca(self.app_menu)
+            if it is None or not it.sp_vida.target:
+                self._close_panel()
+        self._mira_musica()
+        self.refresh()
 
     def _al_frente(self):
         """Vuelve a poner la ventana encima de todo.
@@ -367,9 +428,9 @@ class Island(Gtk.Window):
         momentos en que el apilado cambia: abrir, cerrar, enfocar o
         cambiar de escritorio.
         """
-        gw = self.get_window()
-        if gw is not None:
-            gw.raise_()
+        for w in (self, self.top):
+            if w.get_window() is not None:
+                w.get_window().raise_()
 
     def _on_bspwm(self):
         """Evento de bspwm. Si ha cambiado el escritorio, el notch asoma.
@@ -396,12 +457,211 @@ class Island(Gtk.Window):
         self.refresh()
 
     def _index_apps(self):
+        # Se guarda la firma de los directorios para reindexar solo si
+        # algo cambio: antes se indexaba una vez al arrancar y una app
+        # instalada despues no aparecia hasta reiniciar la isla.
+        self._apps_mtime = sources.apps_mtime()
         self.apps = sources.scan_apps()
+        return False
+
+    def _mira_vpn(self):
+        """La VPN y la maquina de hack, a ritmo de segundo.
+
+        En reposo son una pregunta al kernel y un stat: ni procesos ni
+        lecturas.
+        """
+        ip = self.sys._addr(C.IFACE_VPN)
+        hay = bool(ip)
+        if ip != self.sys.vpn_ip or hay != self._vpn_habia:
+            self.sys.vpn_ip = ip
+            if hay != self._vpn_habia:
+                self._vpn_habia = hay
+                self._vpn_min = time.monotonic()
+                self.on_event({"kind": "notify", "app": hacking.NOMBRE if hacking.HAY else "VPN",
+                               "title": "VPN conectada" if hay else "VPN desconectada",
+                               "body": "Tu IP es " + ip if hay else ""})
+            self.refresh()
+        f = hacking.firma()
+        if f != self._hack_firma:
+            self._hack_firma = f
+            self.refresh()
+            GLib.timeout_add(350, self._hack_realce)
+        # El tiempo de la maquina corre solo con la VPN en pie, minuto a
+        # minuto: asi un portatil dormido no suma horas.
+        if hay and time.monotonic() - self._vpn_min >= 60:
+            self._vpn_min = time.monotonic()
+            n, m = hacking.maquina()
+            if m and not m.get("root"):
+                self._spawn(hacking.orden("_minuto"))
+
+        if hay:
+            self._hack_pregunta()
+
+    def _hack_pregunta(self):
+        """La IP la da HTB un rato despues de encender la maquina, la
+        enciendas desde aqui o desde la web: hay que volver a preguntar.
+        Cada 10 s los tres primeros minutos sin ella; luego, cada minuto."""
+        n, m = hacking.maquina()
+        if not m or not hacking.con_clave():
+            return
+        ya = time.monotonic()
+        if n != self._hack_de or m.get("ip"):
+            self._hack_de, self._hack_desde = n, ya
+        if ya - self._hack_vez >= (10 if not m.get("ip") and ya - self._hack_desde < 180 else 60):
+            self._hack_vez = ya
+            self._spawn(hacking.orden("_refresca"))
+
+    def _hack_avatares(self, nombres):
+        """Que se bajen los que falten; al llegar, _mira_vpn repinta."""
+        f = [n for n in hacking.faltan(nombres) if n not in self._hack_pedidos]
+        if f:
+            self._hack_pedidos.update(f)
+            self._spawn(hacking.orden("_avatares", *f))
+
+    def _start_hks(self):
+        self.hks = hacking.Selector()
+        self.activities["panel"] = Activity(
+            "panel", 50, None, {"which": "hack-sel"}, "panel")
+
+        def fallo():
+            self.hks = None
+            self.activities.pop("panel", None)
+            self.on_event({"kind": "notify", "app": "Hack The Box",
+                           "body": "No se pudo capturar el teclado"})
+            self.refresh()
+
+        self._grab_retry(Gdk.SeatCapabilities.KEYBOARD
+                         | Gdk.SeatCapabilities.ALL_POINTING, fallo)
+        self._blink_on()
+        self._hack_avatares(self.hks.visibles(2))
+        self.refresh()
+
+    def on_rueda(self, _w, ev):
+        """La rueda, solo en el selector de maquinas."""
+        d = {Gdk.ScrollDirection.DOWN: 1, Gdk.ScrollDirection.UP: -1}.get(ev.direction)
+        if self.hks is None:
+            return False
+        if d:
+            self.hks.rueda(d)
+            self._hack_avatares(self.hks.visibles(2))
+            self.refresh()
+        return True
+
+    def _hks_elige(self):
+        cmd = self.hks.elegida()
+        if not cmd:
+            return
+        antes, veces = hacking.firma()[0], [0]
+        self._spawn(cmd)
+        self._close_panel()
+        self.refresh()
+
+        def abre():
+            # En cuanto este apuntada. Preguntar una id a HTB tarda algo.
+            veces[0] += 1
+            if hacking.firma()[0] != antes:
+                if "panel" not in self.activities:
+                    self.open_panel("hack")
+                return False
+            return veces[0] < 100
+        GLib.timeout_add(80, abre)
+
+    def _key_hks(self, ev):
+        st, kv = self.hks, ev.keyval
+        if kv == Gdk.KEY_Escape:
+            self._close_panel()
+            self.refresh()
+            return True
+        if kv in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self._hks_elige()
+            return True
+        pasos = {Gdk.KEY_Right: 1, Gdk.KEY_Left: -1,
+                 Gdk.KEY_Down: hacking.COLS, Gdk.KEY_Up: -hacking.COLS,
+                 Gdk.KEY_Page_Down: hacking.COLS * hacking.FILAS,
+                 Gdk.KEY_Page_Up: -hacking.COLS * hacking.FILAS}
+        if kv in pasos:
+            st.mueve(pasos[kv])
+        elif kv == Gdk.KEY_BackSpace:
+            st.q = st.q[:-1]
+            st.filtra()
+        elif (kv in (Gdk.KEY_v, Gdk.KEY_V)
+              and ev.state & Gdk.ModifierType.CONTROL_MASK):
+            # Pegar: la IP se copia de la web.
+            t = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_text()
+            st.q += " ".join((t or "").split())[:60]
+            st.filtra()
+        else:
+            ch = Gdk.keyval_to_unicode(kv)
+            if ch < 32 or ev.state & Gdk.ModifierType.CONTROL_MASK:
+                return True
+            st.q += chr(ch)
+            st.filtra()
+        self._hack_avatares(st.visibles(2))
+        self.refresh()
+        return True
+
+    def _hack_accion(self, que):
+        if que == "elegir":
+            self._close_panel()
+            self._start_hks()
+            return
+        if que == "esta":
+            self._hks_elige()
+            return
+        if que == "limpia" and self.hks is not None:
+            self.hks.q = ""
+            self.hks.filtra()
+            self.refresh()
+            GLib.timeout_add(120, self._hack_realce)
+            return
+        if que.startswith("f:") and self.hks is not None:
+            self.hks.f ^= {que[2:]}
+            self.hks.filtra()
+            self._hack_avatares(self.hks.visibles(2))
+            self.refresh()
+            return
+        if que.startswith("m:"):
+            cmd = hacking.mando(que[2:])
+            if cmd:
+                self._spawn(cmd)
+            self._touch_panel(30.0)
+            self.refresh()
+            # Que el "seguro?" y el "parando" se quiten solos.
+            for ms in (350, 4100, 25200):
+                GLib.timeout_add(ms, self._hack_repinta)
+            return
+        cmd, cierra = hacking.pulsa(que)
+        if cmd:
+            self._spawn(cmd)
+        if cierra:
+            self._close_panel()
+        else:
+            # Encender tarda un par de minutos: que se vea llegar la IP.
+            self._touch_panel(150.0 if que == "enciende" else 25.0)
+        self.refresh()
+        GLib.timeout_add(350, self._hack_realce)
+
+    def _hack_repinta(self):
+        if self.pan.abierta:
+            self.refresh()
+            GLib.timeout_add(350, self._hack_realce)
+        return False
+
+    def _hack_realce(self):
+        """Si el boton senalado ya no esta, su realce tampoco."""
+        if self.hover and self.hover.startswith("hk:") and self.pan.abierta:
+            if self.hover not in [z[0] for z in self.pan.lam.zonas_en(
+                    *self.pan.origen(*self.geom_pan()))]:
+                self._set_hover(None, None)
+                self.ensure_tick()
         return False
 
     def _tick_1s(self):
         self._poll_power()
+        self._mira_vpn()
         self._tick_clock()
+        # Cambiar de pestana no avisa a nadie: cambia el titulo y ya.
+        self._mira_musica()
         # El indicador del notch va a ritmo de segundo, y con esto basta:
         # mantener vivo el bucle de 120 Hz para mover dos cifras una vez
         # por segundo seria despertar al proceso 120 veces para nada 119.
@@ -414,7 +674,7 @@ class Island(Gtk.Window):
             try:
                 carpeta = os.path.join(
                     os.environ.get("XDG_RUNTIME_DIR", "/tmp"),
-                    "island-dictado")
+                    "dock-dictado")
                 os.makedirs(carpeta, exist_ok=True)
                 with open(os.path.join(carpeta, "traza.log"), "a") as f:
                     f.write("perf: %3d tick/s  %3d draw/s  %5.2f ms medio"
@@ -485,14 +745,10 @@ class Island(Gtk.Window):
 
     def _sync_persistent(self):
         """Actividades que no las dispara un evento sino un estado: la
-        VPN levantada y la bateria critica."""
-        if self.sys.vpn_ip:
-            self.activities["vpn"] = Activity(
-                "vpn", 5, None,
-                {"ip": self.sys.vpn_ip, "target": sources.vpn_label()}, "pill")
-        else:
-            self.activities.pop("vpn", None)
-
+        bateria critica."""
+        # La VPN ya no es una pastilla fija arriba: se pasaba horas
+        # puesta encima de lo que hacias. Vive en la barra (hacking.py)
+        # y arriba solo se dice cuando cambia.
         if self.sys.battery <= 12 and not self.sys.charging:
             self.activities["battery"] = Activity(
                 "battery", 8, None, {"pct": self.sys.battery}, "pill")
@@ -507,6 +763,7 @@ class Island(Gtk.Window):
             return
         data = {"title": p.title, "artist": p.artist, "art": None}
         self.activities["music"] = Activity("music", 10, None, data, "card")
+        self._mira_musica()
         url = p.art_url
 
         def got(pb):
@@ -520,6 +777,30 @@ class Island(Gtk.Window):
 
         sources.fetch_art(url, 56, got)
         self.refresh()
+
+    def _mira_musica(self):
+        """Si lo que suena es justo lo que tienes delante.
+
+        Manda el titulo y no el programa: un navegador es un solo
+        proceso con muchas ventanas y pestanas, y lo que importa es si
+        estas viendo ESA. El programa solo decide en los reproductores
+        de verdad, que no siempre ponen la cancion en el titulo.
+        """
+        act = self.activities.get("music")
+        delante = False
+        wid = self.bandeja.foco
+        if act is not None and wid:
+            tit = " ".join(sources.titulo(wid).lower().split())
+            pista = " ".join((act.data.get("title") or "").lower().split())
+            nom = (self.player.nombre or "").lower()
+            delante = bool(pista) and pista in tit
+            if not delante and nom and nom not in C.NAVEGADORES:
+                it = next((i for i in self.bandeja.items
+                           if wid in i.ventanas), None)
+                delante = it is not None and nom in it.clave.lower()
+        if delante != self._suena_delante:
+            self._suena_delante = delante
+            self.refresh()
 
     def _on_micro(self):
         """Alguien ha abierto o cerrado el microfono.
@@ -542,7 +823,7 @@ class Island(Gtk.Window):
         self.refresh()
 
     def _on_fin_ia(self, ia, app, segundos):
-        if os.environ.get("ISLAND_DEBUG"):
+        if os.environ.get("DOCK_DEBUG"):
             # 'segundos' puede ser None a proposito: si no se vio
             # empezar el trabajo, no se inventa un numero. La traza
             # tenia que saberlo y no lo sabia, asi que reventaba justo
@@ -561,12 +842,13 @@ class Island(Gtk.Window):
             # Permite abrir un panel sin raton: util para atarlo a una
             # tecla en sxhkd, y es lo que hace comprobable el panel de
             # forma automatica.
+            self.ancla = None        # sin raton: centrado
             self.open_panel(ev.get("target", "volume"))
             return
         if kind == "tiempo":
             # Los mismos mandos del panel, desde la linea de ordenes:
-            #   island-send tiempo --target temp --value 1500
-            #   island-send tiempo --target pomo --state play
+            #   dock-send tiempo --target temp --value 1500
+            #   dock-send tiempo --target pomo --state play
             # Sirve para atar un temporizador a una tecla, y es lo que
             # hace comprobable el panel sin tocar el raton.
             cual = ev.get("target") or "temp"
@@ -646,6 +928,15 @@ class Island(Gtk.Window):
                 self._nivel_de = kind
             else:
                 self.sp_nivel.set(objetivo)
+            if kind == "volume":
+                # Con el panel abierto, su cifra y su altavoz salen de
+                # aqui. "Silenciado" se pregunta: el aviso del microfono
+                # llega con la misma forma.
+                if ev.get("muted"):
+                    self.sys.refresh(volumen=True)
+                else:
+                    self.sys.volume = int(round(objetivo * 100))
+                    self.sys.muted = False
             self.ensure_tick()
 
         spec = {
@@ -695,6 +986,8 @@ class Island(Gtk.Window):
             self.activities.pop("music", None)
         else:
             self.activities[kind] = Activity(kind, prio, ttl, ev, mode)
+            if kind == "music":
+                self._mira_musica()
         self.refresh()
 
     def _enrich(self, ev):
@@ -734,16 +1027,6 @@ class Island(Gtk.Window):
 
         sources.fetch_favicon(dom, T.NOTI_AVATAR, got)
 
-    def current(self):
-        now = time.monotonic()
-        dead = [k for k, a in self.activities.items() if not a.alive(now)]
-        for k in dead:
-            del self.activities[k]
-        if not self.activities:
-            return None
-        # Mayor prioridad; a igualdad, la mas reciente.
-        return max(self.activities.values(), key=lambda a: (a.prio, a.born))
-
     # --------------------------------------------------------- contenido
 
     def _measure_ctx(self):
@@ -774,7 +1057,8 @@ class Island(Gtk.Window):
             # se esta viendo.
             pb = d.get("pix") or sources.load_icon(d.get("icon"), 52,
                                                    d.get("app", ""))
-            fondo = T.RED if d.get("urgency") == "critical" else T.ACCENT
+            fondo = (T.RED if d.get("urgency") == "critical" else
+                     hacking.VERDE if d.get("app") == hacking.NOMBRE else T.ACCENT)
             return sources.color_dominante(pb, fondo)
         if act.kind == "music":
             return sources.color_dominante(d.get("art"), T.ACCENT)
@@ -827,28 +1111,6 @@ class Island(Gtk.Window):
                     "listo": T.DICT_OK}.get(d.get("state") or "oyendo")
         return None
 
-    def build(self, cr):
-        act = self.current()
-        if act is None:
-            return "idle", "pill", self.build_idle(cr)
-        key = act.kind
-        if act.kind == "dictado":
-            # Cada nivel de la onda llega como un evento; si la clave
-            # cambiara con el, la isla haria un fundido cruzado doce
-            # veces por segundo. Lo que si cruza es el cambio de fase.
-            key = "dictado:" + str(act.data.get("state") or "oyendo")
-        if act.kind == "panel":
-            # La clave distingue CADA panel, no solo "es un panel": si no,
-            # pasar de la lista de wifi al campo de contrasena no cuenta
-            # como cambio de estado y el realce de hover se queda pegado
-            # sobre una zona que ya no existe.
-            key = "panel:" + str(act.data.get("which"))
-            if act.data.get("tab"):
-                # Y distingue cada PESTANA del reloj por lo mismo: el
-                # calendario y el cronometro no comparten ni una zona.
-                key += ":" + act.data["tab"]
-        return key, act.mode, self.build_activity(cr, act)
-
     @staticmethod
     def _ico(nombre, px, color, respaldo="", tag=None):
         """Icono por nombre interno, en el juego que diga theme.USAR_SOLAR.
@@ -857,6 +1119,14 @@ class Island(Gtk.Window):
         con una constante: las decenas de llamadas repartidas por los
         paneles no saben si detras hay un SVG o un glifo.
         """
+        # Volumen y wifi, los mismos dibujos que en la barra.
+        if nombre in ("vol-mute", "vol-low", "vol-mid", "vol-high",
+                      "wifi", "wifi-off"):
+            cual, _, modo = nombre.partition("-")
+            s = R.Simbolo(cual, px, color,
+                          {"low": 0.2, "mid": 0.5}.get(modo, 1.0),
+                          modo not in ("mute", "off"))
+            return R.Row([s], tag=tag) if tag else s
         font = (T.F_SMALL if px <= 23
                 else T.F_ICON if px <= 30 else T.F_ICON_L)
         # 'nombre' puede ser un nombre interno ("wifi") o ya un glifo
@@ -874,13 +1144,7 @@ class Island(Gtk.Window):
         row = R.Row()
         # Reloj y fecha forman un grupo pulsable que abre el calendario.
         row.add(R.Row([
-            R.Rodillo(self._rodillo("reloj", time.strftime("%H:%M")),
-                      T.F_CLOCK, T.FG),
-            # La fecha acompana al reloj: mismo grupo, por eso GAP_ITEM y
-            # no GAP_GROUP. Mas pequena y apagada para que el reloj siga
-            # siendo el ancla visual del notch.
-            R.Gap(T.GAP_ITEM),
-            R.Text(time.strftime("%a %d %b"), T.F_SMALL, T.DIM),
+            reloj.Puntos(time.strftime("%H:%M")),
         ], tag="clock"))
         row.add(R.Gap(T.GAP_GROUP))
 
@@ -899,25 +1163,20 @@ class Island(Gtk.Window):
             ], tag="tiempo:" + cual))
             row.add(R.Gap(T.GAP_GROUP))
 
-        # Indicador de escritorios: pista de huecos iguales con una
-        # pildora azul que se desliza al cambiar. El muelle solo mueve
-        # su posicion; la pista es fija, asi que la animacion es un
-        # unico elemento viajando y no dos cambiando de tamano.
+        # Escritorios: la casilla azul se abre donde vas y se cierra
+        # donde estabas.
         estados = [st for _n, st in self.bspwm.desktops]
-        destino = self.bspwm.focused * R.WsBar.paso()
-        if self.sp_wsx.target != destino:
-            self._ws_salida = self.sp_wsx.target
-            if T.WS_ANIM:
-                self.sp_wsx.set(destino)
-            else:
-                self.sp_wsx.snap(destino)
-            if T.WS_POP:
-                # Arranca del tamano de un punto y crece hasta el suyo.
-                self.sp_pop.snap(T.SEG_BAR)
-                self.sp_pop.set(T.SEG_SLOT)
+        if self._ws != self.bspwm.focused:
+            self._ws_salida, self._ws = self._ws, self.bspwm.focused
+            self.sp_pop.snap(0.0)
+            self.sp_pop.set(1.0)
             self.ensure_tick()
-        ws = R.Row([R.WsBar(estados, self.sp_wsx.value, self.sp_pop.value,
-                            getattr(self, "_ws_salida", None))], tag="ws")
+        # El reloj y las cuentas en marcha, a la izquierda de los
+        # iconos; de aqui en adelante, a la derecha.
+        izq, row = row, R.Row()
+        izq.items.pop()                  # el ultimo hueco, que sobra
+        ws = R.Row([R.WsBar(estados, self._ws, self.sp_pop.value,
+                            self._ws_salida)], tag="ws")
         row.add(ws)
 
         row.add(R.Gap(T.GAP_GROUP))
@@ -948,7 +1207,7 @@ class Island(Gtk.Window):
         # Solo aparece cuando esta activo: un icono permanente para un
         # estado que casi siempre esta apagado seria ruido fijo.
         if self.dnd:
-            row.add(R.Row([self._ico("bell-off", 28, T.ORANGE)], tag="dnd"))
+            row.add(R.Row([self._ico("bell-off", T.EST_PX, T.ORANGE)], tag="dnd"))
             row.add(R.Gap(T.GAP_ITEM))
         # Carga de la maquina: un anillo doble y sin numeros. De reojo
         # no se lee "47%", se ve cuanto hay y si viene subiendo; el
@@ -965,6 +1224,8 @@ class Island(Gtk.Window):
         # un vistazo sin quitarle jerarquia al de fuera, que sigue
         # siendo el blanco. En rojo solo cuando queda poca, que es
         # cuando la maquina empieza a tirar de intercambio.
+        if hacking.HAY:
+            row.add(hacking.boton(self.sys.vpn_ip), R.Gap(T.EST_SEP))
         llena = self.barra_mem[0] > T.MEM_AVISO
         row.add(R.Row([
             R.Aros(self.barra_cpu, self.barra_mem,
@@ -973,35 +1234,24 @@ class Island(Gtk.Window):
                    T.RED if llena else T.ACCENT,
                    hueco=T.CARGA_HUECO),
         ], tag="carga"))
-        row.add(R.Gap(T.GAP_ITEM))
+        row.add(R.Gap(T.EST_SEP))
 
         # Cada icono de estado va envuelto en una fila con etiqueta: es
         # lo que convierte el dibujo en una zona pulsable, porque las
         # etiquetas se registran al dibujar con su posicion real.
-        row.add(R.Row([
-            self._ico("vol-mute" if si.muted
-                      else ["vol-mute", "vol-low", "vol-mid", "vol-high"][1 + min(2, si.volume // 40)],
-                      28, T.DIM2 if si.muted else T.FG,
-                      T.G_MUTE)], tag="vol"))
-        row.add(R.Gap(T.GAP_ITEM))
-        row.add(R.Row([
-            self._ico("wifi" if si.wifi else "wifi-off", 28,
-                      T.FG if si.wifi else T.DIM2, T.G_WIFI)], tag="net"))
-        row.add(R.Gap(T.GAP_ITEM))
-        if si.charging:
-            bat = [self._ico("bolt", 28, T.GREEN, T.G_BOLT), R.Gap(6),
-                   R.Rodillo(self._rodillo("bat", "%d%%" % si.battery),
-                             T.F_TITLE, T.GREEN)]
-        else:
-            lvl = min(4, max(0, si.battery * 5 // 100))
-            col = T.RED if si.battery <= 15 else T.FG
-            bat = [self._ico("bat-%d" % lvl, 28, col, T.G_BAT[lvl]), R.Gap(6),
-                   R.Rodillo(self._rodillo("bat", "%d%%" % si.battery),
-                             T.F_TITLE, col)]
-        row.add(R.Row(bat, tag="bat"))
-        row.add(R.Gap(T.GAP_GROUP))
-        row.add(self._ico("power", 28, T.DIM, T.G_POWER, tag="power"))
-        return row
+        for tag, pieza in (
+                ("vol", R.Simbolo("vol", T.EST_PX,
+                                  T.DIM if si.muted else T.FG,
+                                  si.volume / 100.0, not si.muted)),
+                ("net", R.Simbolo("wifi", T.EST_PX,
+                                  T.FG if si.wifi else T.DIM,
+                                  si.senal, si.wifi)),
+                ("bat", R.Pila(si.battery, si.charging)),
+                ("power", R.Simbolo("energia", T.EST_PX, T.DIM))):
+            row.add(R.Row([pieza], tag=tag))
+            row.add(R.Gap(T.EST_SEP))
+        row.items.pop()
+        return Reposo(izq, self.bandeja, row, cr)
 
     def build_activity(self, cr, act):
         d = act.data
@@ -1269,6 +1519,7 @@ class Island(Gtk.Window):
                         radius=T.NOTI_AVATAR / 2.0 if d.get("redondo")
                         else None)
                 if pb is not None
+                else hacking.logo(T.NOTI_AVATAR) if d.get("app") == hacking.NOMBRE
                 else self._ico("bell", 34, acc, T.G_BELL))
         title = d.get("title") or d.get("app", "")
         body = d.get("body") or ""
@@ -1427,6 +1678,14 @@ class Island(Gtk.Window):
         if which == "sistema":
             return self.build_sistema(cr)
 
+        if which == "hack":
+            return hacking.panel(cr, self.sys.vpn_ip, self._ico)
+
+        if which == "hack-sel":
+            return (self.hks or hacking.Selector()).pinta(
+                cr, self._ico("search", 28, T.DIM, T.G_SEARCH), self.caret_on,
+                self.sys.vpn_ip)
+
         if which == "desktop":
             mono = controls.bspwm_layout() == "monocle"
             gap = controls.bspwm_gap()
@@ -1456,6 +1715,9 @@ class Island(Gtk.Window):
                                                 T.FG if activo else T.DIM),
                                  padx=15, pady=10))
             return R.Stack([R.Row().add(txt), chips], gap=16, center=True)
+
+        if which == "app":
+            return self.build_app(cr)
 
         if which == "launcher":
             return self.build_launcher(cr)
@@ -1598,6 +1860,73 @@ class Island(Gtk.Window):
         return R.Stack([head, R.Rule(ANCHO, T.DIM2),
                         R.Stack(filas, gap=T.WIFI_GAP)], gap=T.GAP_ITEM)
 
+    def build_app(self, cr):
+        """Menu de una aplicacion (clic derecho en su icono)."""
+        it = self.bandeja.busca(self.app_menu)
+        if it is None:
+            return R.Text("", T.F_SUB, T.FG)
+        W = T.DK_MENU_W
+        util = W - 2 * T.WIFI_PADX
+
+        def corta(txt, fuente, ancho):
+            t = R.Text(txt, fuente, T.FG)
+            while t.size(cr)[0] > ancho and len(txt) > 4:
+                txt = txt[:min(len(txt) - 2, int(
+                    len(txt) * ancho / t.size(cr)[0]) + 1)].rstrip()
+                t = R.Text(txt + "\u2026", fuente, T.FG)
+            return t
+
+        def fila(tag, contenido):
+            return R.Box(contenido, w=W, padx=T.WIFI_PADX, pady=T.WIFI_PADY,
+                         radius=14, tag=tag)
+
+        cab = R.Row([R.Gap(T.WIFI_PADX)])
+        pb = ventanas.pixbuf(it.app.icono, 44)
+        if pb is not None:
+            cab.add(R.Image(pb, 44, radius=0), R.Gap(T.GAP_ITEM))
+        cab.add(corta(it.app.nombre, T.F_TITLE, util - 60))
+        filas = [cab]
+        if it.ventanas:
+            lista = []
+            for wid in it.ventanas[:T.DK_MENU_MAX]:
+                foco = wid == self.bandeja.foco
+                lista.append(fila("am:w:%d" % wid, R.Row([
+                    R.Dot(4, T.ACCENT if foco else T.DIM2),
+                    R.Gap(T.GAP_ITEM),
+                    corta(sources.titulo(wid) or it.app.nombre, T.F_SUB,
+                          util - 30)])))
+            filas += [R.Rule(W, T.DIM2), R.Stack(lista, gap=T.WIFI_GAP)]
+        accs = []
+        if it.app.orden:
+            accs.append(("nueva", "Nueva ventana" if it.ventanas else "Abrir",
+                         T.FG))
+        if it.clave in self.bandeja.catalogo.por_id:
+            accs.append(("fijar", "Quitar del dock" if it.fija
+                         else "Fijar en el dock", T.FG))
+        if it.ventanas:
+            n = len(it.ventanas)
+            accs.append(("cerrar", "Cerrar" if n == 1
+                         else "Cerrar las %d ventanas" % n, T.RED))
+        filas += [R.Rule(W, T.DIM2),
+                  R.Stack([fila("am:" + k, R.Text(txt, T.F_SUB, col))
+                           for k, txt, col in accs], gap=T.WIFI_GAP)]
+        return R.Stack(filas, gap=T.GAP_ITEM)
+
+    def _app_accion(self, que):
+        it = self.bandeja.busca(self.app_menu)
+        self._close_panel()
+        if it is not None:
+            if que.startswith("w:"):
+                ventanas.bspc("node", que[2:], "-f")
+            elif que == "nueva":
+                self.bandeja.lanzar(it)
+            elif que == "fijar":
+                self.bandeja.alterna_fija(it)
+            elif que == "cerrar":
+                for wid in it.ventanas:      # -c se lo pide; -k la mata
+                    ventanas.bspc("node", str(wid), "-c")
+        self.refresh()
+
     def build_calendar(self, cr):
         hoy = datetime.date.today()
         # Mes mostrado = hoy + desplazamiento, normalizando el desborde
@@ -1605,34 +1934,7 @@ class Island(Gtk.Window):
         m = hoy.month - 1 + self.cal_off
         y, m = hoy.year + m // 12, m % 12 + 1
 
-        CW, CH = 46, 34
-        titulo = "%s %d" % (calendar.month_name[m].capitalize(), y)
-
-        cab = R.Row().add(
-            R.Row([self._ico("prev", 22, T.DIM)], tag="cal:prev"),
-            R.Gap(T.GAP_ITEM),
-            R.Day(CW * 5, CH, titulo, T.F_TITLE, T.FG, tag="cal:hoy"),
-            R.Gap(T.GAP_ITEM),
-            R.Row([self._ico("next", 22, T.DIM)], tag="cal:next"))
-
-        # Iniciales en castellano: la X de miercoles existe justo para
-        # no chocar con la M de martes.
-        dias = R.Row()
-        for d in ("L", "M", "X", "J", "V", "S", "D"):
-            dias.add(R.Day(CW, 26, d, T.F_SMALL, T.DIM2))
-
-        filas = [cab, dias]
-        for semana in calendar.Calendar(firstweekday=0).monthdayscalendar(y, m):
-            fila = R.Row()
-            for n in semana:
-                if n == 0:
-                    fila.add(R.Day(CW, CH, "", T.F_SMALL, T.DIM2))
-                    continue
-                es_hoy = (n == hoy.day and m == hoy.month and y == hoy.year)
-                fila.add(R.Day(CW, CH, str(n), T.F_SMALL, T.FG,
-                               circle=T.ACCENT if es_hoy else None))
-            filas.append(fila)
-        return R.Stack(filas, gap=6, center=True)
+        return calendario.pinta(cr, self._ico, hoy, y, m)
 
     @staticmethod
     def _color_temp(t, normal=T.FG):
@@ -1887,53 +2189,26 @@ class Island(Gtk.Window):
     # ----------------------------------------- reloj: crono, temp, pomo
 
     def build_reloj(self, cr):
-        """El panel de detras del reloj: cuatro pestanas, un solo ancho.
+        """El panel de detras del reloj: cuatro pestanas, un solo tamano.
 
-        El calendario era lo unico que habia aqui. Las otras tres son lo
-        que de verdad se le pide a un reloj aparte de la fecha: medir,
-        contar hacia atras y trabajar a tandas.
-
-        Las cuatro miden REL_ANCHO de ancho (el del calendario, que es
-        la mas ancha), asi que cambiar de pestana solo mueve el alto de
-        la isla. Con anchos distintos, cada clic en la barra daria un
-        salto lateral debajo del propio dedo.
+        Las cuatro miden lo mismo, de ancho y de alto. El panel crece
+        desde el dock hacia arriba, asi que con altos distintos la barra
+        de pestanas se iria de debajo del dedo a cada clic.
         """
         tab = self.reloj_tab
         cuerpo = {"cal": self.build_calendar, "crono": self.build_crono,
                   "temp": self.build_temp,    "pomo": self.build_pomo}[tab](cr)
-        return R.Stack([self._reloj_tabs(tab), cuerpo],
-                       gap=T.GAP_ROW + 6, center=True)
-
-    def _reloj_tabs(self, tab):
-        """La barra de pestanas, ARRIBA.
-
-        No es por gusto. El notch cuelga del borde de la pantalla, asi
-        que su canto de arriba no se mueve nunca y el de abajo sube y
-        baja con lo que mida cada pestana: el calendario ocupa 440 y el
-        cronometro 300. Con la barra abajo --como las categorias del
-        emoji, que ahi si valen porque la rejilla mide siempre igual-,
-        al pulsar "cronometro" el panel encoge y la barra se va 140 px
-        hacia arriba, fuera de donde acabas de pulsar. El segundo clic
-        caia en el escritorio y cerraba el panel.
-
-        Arriba, las cuatro pestanas estan SIEMPRE en el mismo sitio.
-        """
-        fila = R.Row()
-        for i, (clave, icono, _etiqueta) in enumerate(T.REL_TABS):
-            if i:
-                fila.add(R.Gap(T.REL_GAP))
-            activa = (clave == tab)
-            # Una pestana que NO es la actual se enciende en azul si lo
-            # suyo esta corriendo: es como se ve, desde el calendario,
-            # que el pomodoro sigue en marcha.
-            col = (T.FG if activa else
-                   T.ACCENT if clave != "cal" and self.tiempos.corriendo(clave)
-                   else T.DIM)
-            fila.add(R.Cell(self._ico(icono, 26, col),
-                            T.REL_CELDA, T.REL_TAB_H,
-                            bg=T.SURF_2 if activa else None,
-                            radius=T.REL_RADIO, tag="rel:" + clave))
-        return fila
+        i = [t[0] for t in T.REL_TABS].index(tab)
+        if "panel" not in self.activities or not self.pan.abierta:
+            self.sp_tab.snap(i)
+        elif self.sp_tab.target != i:
+            self.sp_tab.set(i)
+            self.ensure_tick()
+        barra = calendario.Pestanas(
+            [(c, self._ico(ico, 24, T.FG if c == tab else T.DIM), nom, c == tab,
+              c != "cal" and self.tiempos.corriendo(c)) for c, ico, nom in T.REL_TABS],
+            self.sp_tab)
+        return R.Stack([barra, R.Cell(cuerpo, calendario.ANCHO, calendario.ALTO)], gap=T.GAP_ROW + 4)
 
     def _mando(self, icono, tag, col=T.FG, bg=None, ancho=None):
         """Un boton del reloj: casilla de tamano FIJO con un icono.
@@ -2077,7 +2352,7 @@ class Island(Gtk.Window):
         """Abre el panel del reloj en una pestana concreta, sin alternar.
 
         Lo usa el evento externo, que pide VER algo: si alternase, un
-        segundo 'island-send tiempo' cerraria el panel justo cuando
+        segundo 'dock-send tiempo' cerraria el panel justo cuando
         acabas de pedir que se vea.
         """
         act = self.activities.get("panel")
@@ -2378,6 +2653,8 @@ class Island(Gtk.Window):
         # Las ventanas se consultan AQUI y no en un ciclo: son ~10 ms y
         # solo importan mientras el lanzador esta abierto.
         self.wins = sources.list_windows()
+        if sources.apps_mtime() != getattr(self, "_apps_mtime", None):
+            self._index_apps()
         self.launch = {"q": "", "sel": 0, "res": []}
         self.launch["res"] = self._results("")
         self.activities["panel"] = Activity(
@@ -3210,13 +3487,17 @@ class Island(Gtk.Window):
         return False
 
     def open_panel(self, which, tab=None):
+        if which == "hack" and not hacking.maquina()[1]:
+            which = "hack-sel"        # sin maquina, derecho al buscador
         if self.resp is not None:
             # Abrir un panel con una respuesta a medias: lo escrito se
             # cancela ANTES de que el panel pida el teclado, o el
             # soltado de esta captura se llevaria por delante la suya.
             self._resp_cierra(enviar=False)
         act = self.activities.get("panel")
-        if act is not None and act.data.get("which") == which:
+        if act is not None and act.data.get("which") == which and (
+                which != "app" or self.pan.clave == "panel:app:%s"
+                % self.app_menu):
             if tab is not None and tab != act.data.get("tab"):
                 # Ya esta abierto, pero en otra pestana: lo que se ha
                 # pedido es verla, no cerrar el panel.
@@ -3231,6 +3512,8 @@ class Island(Gtk.Window):
             self._start_wall()                     # y este
         elif which == "portapapeles":
             self._start_port()                     # y este
+        elif which == "hack-sel":
+            self._start_hks()
         else:
             # volumen y energia caben en una fila: pildora alta en vez
             # de panel, que reserva padding vertical de tarjeta.
@@ -3244,13 +3527,23 @@ class Island(Gtk.Window):
                 self.reloj_tab = tab or self.reloj_tab
                 datos["tab"] = self.reloj_tab
             self.activities["panel"] = Activity(
-                "panel", 50, 8.0, datos, mode)
+                "panel", 50, 25.0 if which == "hack" else 8.0,
+                datos, mode)
             self._grab(Gdk.SeatCapabilities.ALL_POINTING)
             if which == "volume":
                 # Relectura puntual: el sondeo periodico es lento (15 s)
                 # a proposito, pero al abrir el panel el dato tiene que
                 # estar al dia.
                 self.sys.refresh(volumen=True)
+                # Y la barra sale de ahi, no del ultimo aviso que hubo.
+                self.sp_nivel.snap(0.0 if self.sys.muted
+                                   else self.sys.volume / 100.0)
+                self._nivel_de = "volume"
+            if which == "hack":
+                n, m = hacking.maquina()
+                self._hack_avatares([n] if m else [])
+                if m and hacking.con_clave():
+                    self._spawn(hacking.orden("_refresca"))
             if which == "wifi":
                 self.wifi_nets = None
                 controls.wifi_scan(self._on_wifi)
@@ -3277,7 +3570,7 @@ class Island(Gtk.Window):
         self._ungrab()
         try:
             seat = self.get_display().get_default_seat()
-            st = seat.grab(self.get_window(), caps, False,
+            st = seat.grab(self._win_grab.get_window(), caps, False,
                            None, None, None, None)
             self._grab_status = st
             self._seat = seat if st == Gdk.GrabStatus.SUCCESS else None
@@ -3294,7 +3587,7 @@ class Island(Gtk.Window):
         Al disparar el atajo desde sxhkd, X mantiene una captura activa
         de teclado para esa combinacion HASTA QUE SE SUELTAN LAS TECLAS,
         asi que el primer intento se rechaza con AlreadyGrabbed. Por eso
-        abrir el panel con island-send funcionaba y con super+d no.
+        abrir el panel con dock-send funcionaba y con super+d no.
         Reintentar cada 25 ms durante medio segundo cubre de sobra lo que
         tarda cualquiera en levantar los dedos.
         """
@@ -3351,6 +3644,7 @@ class Island(Gtk.Window):
         self.emo = None
         self.port = None
         self.wall = None
+        self.hks = None
         self._blink_off()
         self._ungrab()
         self.activities.pop("panel", None)
@@ -3410,7 +3704,9 @@ class Island(Gtk.Window):
         act = self.activities.get("notify")
         if act is not None:
             act.expires = None
+        self._win_grab = self.top
         self._grab(Gdk.SeatCapabilities.ALL)
+        self._win_grab = self
         self._blink_on()
         self.refresh()
 
@@ -3481,9 +3777,18 @@ class Island(Gtk.Window):
         porque el temporizador se quitaba solo al devolver False.
         """
         self.caret_on = not self.caret_on
-        self._damage()
+        # El campo se construye con el cursor puesto o no: hay que
+        # rehacerlo, pero solo la pieza donde se escribe.
+        if self.resp is not None:
+            self._refresca_pieza(self.avi, self.current(),
+                                 self._measure_ctx())
+        elif "panel" in self.activities:
+            self._refresca_pieza(self.pan, self.activities["panel"],
+                                 self._measure_ctx())
+        self.ensure_tick()
         vivo = any(x is not None for x in (self.pw, self.launch, self.emo,
-                                           self.port, self.resp, self.wall))
+                                           self.port, self.resp, self.wall,
+                                           self.hks))
         if not vivo:
             self._blink_id = None      # se quita solo: la casilla tambien
         return vivo
@@ -3499,6 +3804,8 @@ class Island(Gtk.Window):
             return self._key_emoji(ev)
         if self.wall is not None:
             return self._key_wall(ev)
+        if self.hks is not None:
+            return self._key_hks(ev)
         if self.port is not None:
             return self._key_port(ev)
         if self.pw is None:
@@ -3615,96 +3922,566 @@ class Island(Gtk.Window):
 
     # ------------------------------------------------------------ estado
 
+    def current(self):
+        """El aviso que toca ensenar arriba. Los paneles no compiten:
+        tienen su propio sitio, flotando sobre la barra."""
+        now = time.monotonic()
+        for k in [k for k, a in self.activities.items() if not a.alive(now)]:
+            if k == "panel":
+                self._close_panel()
+            else:
+                del self.activities[k]
+        avisos = [a for k, a in self.activities.items()
+                  if k != "panel" and k not in Hud.TIPOS
+                  and not (k == "music" and self._suena_delante)]
+        # Mayor prioridad; a igualdad, la mas reciente.
+        return max(avisos, key=lambda a: (a.prio, a.born), default=None)
+
     def refresh(self, initial=False):
         self._prof["refresh"] += 1
-        R.begin_frame()
         cr = self._measure_ctx()
-        key, mode, item = self.build(cr)
-        w, h = item.size(cr)
-        pad = {"card": T.PAD_CARD, "panel": T.PAD_PANEL,
-               "pillx": T.PAD_CARD}.get(mode, T.PAD_PILL)
-        target_w = w + 2 * pad
-        if mode == "pillx":
-            target_h = T.H_PILL_LG
-        elif mode == "panel":
-            # El panel se ajusta a su contenido: la lista de wifi no mide
-            # lo mismo con dos redes que con cinco.
-            target_h = max(T.H_COMPACT, h + 2 * T.PANEL_PAD)
-        elif mode == "card":
-            target_h = T.H_CARD
-        else:
-            target_h = T.H_COMPACT
-
-        if key != self.state_key:
-            # Cambio de estado: cruza el contenido viejo con el nuevo.
-            self.prev_content = self.content
-            self._pw = getattr(self, "_cw", 0.0)
-            self._ph = getattr(self, "_ch", 0.0)
-            # La copia ya pintada del saliente sirve tal cual para el
-            # cruce: se hereda en vez de volver a dibujarla.
-            self._tex_prev = getattr(self, "_tex", None)
-            # Las zonas del contenido anterior desaparecen con el; dejar
-            # el realce vivo lo haria quedarse flotando sobre nada.
-            self.hover = None
-            self.sp_ha.snap(0.0)
-            self.sp_fade.snap(0.0)
-            self.sp_fade.set(1.0)
-            self.state_key = key
-        self.content = item
-
-        # El resplandor se decide aqui y no al dibujar: esto corre
-        # cuando CAMBIA algo, y el dibujado 120 veces por segundo.
+        R.begin_frame()
         act = self.current()
-        obj = self._glow_objetivo(act)
-        self._glow_obj = obj
-        # Late lo que AVISA y dura poco. El panel no --una luz
-        # parpadeando al lado del texto que escribes es lo contrario de
-        # ayudar- y la musica tampoco: esa tarjeta se queda mientras
-        # suene el disco, y algo que respira durante cuarenta minutos
-        # deja de ser un latido y pasa a ser un parpadeo.
-        late = (obj is not None and act is not None
-                and act.kind not in ("panel", "music"))
-        if late and not self._glow_pulsa:
-            # Empieza siempre desde abajo, no por donde se quedo el
-            # aviso anterior: asi la tarjeta entra encendiendose.
-            self.glow_fase = 0.0
-        self._glow_pulsa = late
-        if obj is not None and self.glow_col is None:
-            self.glow_col = obj          # el primero no viene de ningun sitio
-        self.sp_glow.set(1.0 if obj is not None else 0.0)
-
-        # El ancho ya se acaba de medir aqui: guardarlo evita que el
-        # dibujado vuelva a recorrer el arbol entero en CADA fotograma
-        # para saber donde centrarlo. A 120 Hz eso son 120 recorridos
-        # por segundo de algo que solo cambia cuando cambia el
-        # contenido.
-        self._cw = w
-        self._ch = h
-        self._tex = None          # la copia se pinta cuando haga falta
-
-        if self.activities:
+        self._refresca_barra(initial)
+        self._refresca_pieza(self.avi, act, cr)
+        self._refresca_pieza(self.pan, self.activities.get("panel"), cr)
+        # Entre volumen, brillo y cargador manda el ultimo que se toco.
+        self.hud.pon(max((a for k, a in self.activities.items()
+                          if k in Hud.TIPOS), key=lambda a: a.born,
+                         default=None))
+        if self.pan.abierta:
             self._mostrar()
         elif T.AUTOHIDE and not self.oculto and self._hide_id is None:
-            # Se acabo lo que habia que ensenar. Hasta ahora el repliegue
-            # solo se programaba al salir el raton o al cambiar de
-            # escritorio, asi que al caducar una notificacion el notch se
-            # quedaba abajo hasta que lo rozabas. Se nota sobre todo
-            # encadenando capturas: la tarjeta de la anterior salia en la
-            # foto siguiente.
             self._programar_ocultado()
-        if ((T.WS_ANIM and not self.sp_wsx.settled)
-                or (T.WS_POP and not self.sp_pop.settled)):
-            self.ensure_tick()
         self._schedule_expiry()
-        self.sp_w.set(target_w)
-        self.sp_h.set(target_h)
         self.update_input_region()
-        if initial:
-            self.sp_w.snap(target_w)
-            self.sp_h.snap(target_h)
-            self.sp_fade.snap(1.0)
         self.ensure_tick()
-        self._damage()
+
+    def _refresca_barra(self, initial=False):
+        self.reposo = self.build_idle(self._measure_ctx())
+        w = self.reposo.ancho(True) + 2 * T.PAD_PILL
+        self.sp_bw.snap(w) if initial else self.sp_bw.set(w)
+        self._pide.add("barra")
+
+    def _refresca_pieza(self, p, act, cr):
+        self._pide.add("pan" if p is self.pan else "avi")
+        if act is None:
+            if p.abierta and self._hover_en is p:
+                self.hover = None
+            p.cierra()
+            return
+        R.begin_frame()
+        clave, mode, item = self._clave(act), act.mode, \
+            self.build_activity(cr, act)
+        w, h = item.size(cr)
+        w += 2 * {"card": T.PAD_CARD, "panel": T.PAD_PANEL,
+                  "pillx": T.PAD_CARD}.get(mode, T.PAD_PILL)
+        h = {"pillx": T.H_PILL_LG, "card": T.H_CARD,
+             "panel": max(T.H_COMPACT, h + 2 * T.PANEL_PAD)
+             }.get(mode, T.H_COMPACT)
+        x = T.AVISO_W / 2.0
+        if p is self.pan:
+            m = w / 2.0 + 24
+            x = max(m, min(self.W - m, self.ancla or self.W / 2.0))
+        if p.pon(clave, item, w, h, x, cr) and self._hover_en is p:
+            self.hover = None
+        luz = self._glow_objetivo(act)
+        p.pon_luz(luz, luz is not None and act.kind not in ("panel", "music"))
+
+    def _clave(self, act):
+        """Que se esta viendo. Si cambia, el contenido se cruza."""
+        d = act.data
+        if act.kind == "dictado":
+            # Cada nivel de la onda llega como un evento; lo que cruza
+            # es el cambio de fase, no cada nivel.
+            return "dictado:" + str(d.get("state") or "oyendo")
+        if act.kind == "panel":
+            k = "panel:%s" % d.get("which")
+            if d.get("tab"):
+                k += ":" + d["tab"]
+            if d.get("which") == "app":
+                k += ":" + str(self.app_menu)
+            return k
+        return act.kind
+
+    def _damage(self):
+        """Pide repintarlo todo en el proximo fotograma."""
+        self._pide.update(("barra", "pan", "avi"))
+        self.reposo.sucia()
+        for p in (self.pan, self.avi):
+            if p.lam:
+                p.lam.sucia()
+        self.ensure_tick()
+
+    def _on_tick(self, widget, clock):
+        self._prof["tick"] += 1
+        now = time.monotonic()
+        dt = now - self._last
+        self._last = now
+        self.anim = (self.anim + dt / 1.4) % 1.0
+        pide, self._pide = self._pide, set()
+        act, panel = self.current(), self.activities.get("panel")
+
+        # --- lo que cambia el CONTENIDO: tira texturas
+        dentro = False
+        for c in self._cont.values():
+            if c.sp.step(dt):
+                dentro = True
+            elif c.previo != c.actual:
+                # Al terminar, el valor viejo se olvida: mientras se
+                # recuerda, las casillas miden lo que el MAS ancho.
+                c.previo = c.actual
+                dentro = True
+        nivel = self.sp_nivel.step(dt)
+        rec = self.sp_rec.step(dt)
+        pest = self.sp_tab.step(dt)
+        if (not rec and self.sp_rec.target == 0.0
+                and getattr(self, "_rec_en_fila", False)):
+            self._rec_en_fila = False
+            self._refresca_barra()
+            pide.add("barra")
+        if dentro or rec:
+            self.reposo.sucia()
+            pide.add("barra")
+        if (dentro or nivel or pest) and self.pan.lam:
+            self.pan.lam.sucia()
+            pide.add("pan")
+        rapido = dentro or nivel or rec or pest
+
+        if self.hud.paso(dt, nivel):
+            rapido = True
+
+        # La onda persigue a los niveles del microfono: sube rapido, para
+        # no ir por detras de la voz, y baja despacio, para que se VEA
+        # cerrarse.
+        dict_ = act is not None and act.kind == "dictado"
+        estado = (act.data.get("state") or "oyendo") if dict_ else ""
+        if len(self.dict_shown) == len(self.dict_levels):
+            k = min(1.0, dt * (6.0 if estado == "transcribiendo" else 18.0))
+            for i, (v, o) in enumerate(zip(self.dict_shown,
+                                           self.dict_levels)):
+                self.dict_shown[i] = v + (o - v) * k
+        if estado == "oyendo":
+            nivel = rapido = True
+        elif estado == "transcribiendo":
+            # Los puntos llevan la fase dentro: hay que rehacerlos.
+            self._refresca_pieza(self.avi, act, self._measure_ctx())
+            rapido = True
+        if (dentro or nivel) and self.avi.lam:
+            self.avi.lam.sucia()
+            pide.add("avi")
+
+        if self.sp_pop.step(dt):
+            self._refresca_barra()
+            pide.add("barra")
+            rapido = True
+
+        # --- lo que solo mueve FORMAS
+        if self.bandeja.paso(dt) | self.sp_bw.step(dt) \
+                | self.sp_y.step(dt) | self.realce.paso(dt):
+            pide.add("barra")
+            rapido = True
+        if self.pan.paso(dt)[0]:
+            pide.add("pan")
+            rapido = True
+        mueve, late = self.avi.paso(dt)
+        if mueve:
+            pide.add("avi")
+            rapido = True
+
+        # --- lo lento, que a 30 pasos por segundo se ve igual
+        lento = False
+        if self.sp_cpu.step(dt) | self._suaviza_carga(dt):
+            lento = True
+            if not self.oculto:
+                self.reposo.sucia()
+                pide.add("barra")
+            if panel is not None and panel.data.get("which") == "sistema" \
+                    and self.pan.lam:
+                self.pan.lam.sucia()
+                pide.add("pan")
+        if self.pw is not None and self.pw.get("estado") == "conectando" \
+                and self.pan.lam:
+            lento = True
+            self.pan.lam.sucia()
+            pide.add("pan")
+        if (panel is not None and panel.data.get("which") == "calendar"
+                and panel.data.get("tab") in ("crono", "temp", "pomo")
+                and self.tiempos.corriendo(panel.data["tab"])):
+            self._tick_tiempos()
+            lento = True
+            if self.pan.lam:
+                self.pan.lam.sucia()
+                pide.add("pan")
+        if late:
+            lento = True
+            self._pulso_acum += dt
+            if self._pulso_acum >= 1.0 / T.GLOW_PULSO_FPS:
+                self._pulso_acum = 0.0
+                pide.add("avi")
+
+        if "barra" in pide and self.hover and self._hover_en is None:
+            # La barra se ensancha y encoge: el realce va con su zona.
+            for z in self.reposo.zonas(self.W, self.geom()[1]):
+                if z[0] == self.hover:
+                    self.realce.pon((z[1], z[2] - self.sp_y.value) + z[3:])
+                    break
+
+        # Lo que hayan pedido los refrescos de este mismo paso.
+        pide |= self._pide
+        self._pide = set()
+        self._pinta(pide)
+        self.update_input_region()
+        if not (rapido or lento):
+            self._tick_id = None
+            return False
+        quiere = self._periodo_ms() if rapido else T.MS_LENTO
+        if quiere != self._tick_ms:
+            self._tick_ms = quiere
+            self._tick_id = GLib.timeout_add(quiere, self._on_tick,
+                                             None, None)
+            return False
+        return True
+
+    # -------------------------------------------------------- geometria
+
+    def geom(self):
+        """x, y, ancho y alto de la barra."""
+        izq, der, _c = self.bandeja.fila()
+        w = self.sp_bw.value
+        return ((self.W - w) / 2.0 - izq, self.H - T.H_DOCK + self.sp_y.value,
+                w + izq + der, T.H_DOCK)
+
+    def geom_pan(self):
+        p = self.pan
+        w, h = p.sp_w.value, p.sp_h.value
+        return (p.sp_x.value - w / 2.0,
+                self.H - T.H_DOCK - T.FLOTA_SEP - h
+                + T.FLOTA_SUBE * (1.0 - p.sp_vis.value), w, h)
+
+    def geom_avi(self):
+        p = self.avi
+        w, h = p.sp_w.value, p.sp_h.value
+        return (T.AVISO_W - w) / 2.0, min(0.0, (h + 6) * (p.sp_vis.value - 1)
+                                          ), w, h
+
+    # ---------------------------------------------------------- pintado
+
+    def _pinta(self, que):
+        """Repinta ya cada pieza que lo pida, y solo su zona.
+
+        begin_draw_frame y no queue_draw: encolado, GTK3 lo sirve a 60
+        aunque el monitor vaya a 120.
+        """
+        t0 = time.monotonic()
+        if "barra" in que:
+            x, y, w, h = self.geom()
+            # Por arriba asoman la lupa, el bote y el nombre.
+            sube = 8 + (T.DK_NOMBRE_SEP + T.DK_NOMBRE_H
+                        if self.bandeja.asoma else 0)
+            self._zona(self, "barra", (x - T.FILLET - 4, y - sube,
+                                       x + w + T.FILLET + 4, self.H),
+                       self._dibuja)
+        if "pan" in que:
+            z = None
+            if self.pan.visible:
+                x, y, w, h = self.geom_pan()
+                z = (x - 3, y - 3, x + w + 3, y + h + 3)
+            self._zona(self, "pan", z, self._dibuja)
+        if "avi" in que:
+            z = None
+            if self.avi.visible:
+                x, y, w, h = self.geom_avi()
+                z = (x - T.FILLET - 4, 0, x + w + T.FILLET + 4, y + h + 3)
+            self._zona(self.top, "avi", z, self._dibuja_avi)
+        if que:
+            ms = (time.monotonic() - t0) * 1000.0
+            self._prof["draw"] += 1
+            self._prof["ms"] += ms
+            self._prof["max"] = max(self._prof["max"], ms)
+
+    def _zona(self, win, cual, z, dibuja):
+        # Union con lo del fotograma ANTERIOR: al encoger, lo que se
+        # pinto antes se quedaria ahi sin que nadie lo borrase.
+        antes, self._antes[cual] = self._antes.get(cual), z
+        zs = [q for q in (z, antes) if q]
+        gw = win.get_window()
+        if gw is None or not zs:
+            return
+        x0 = max(0, int(min(q[0] for q in zs)))
+        y0 = max(0, int(min(q[1] for q in zs)))
+        x1 = min(gw.get_width(), int(max(q[2] for q in zs)) + 1)
+        y1 = min(gw.get_height(), int(max(q[3] for q in zs)) + 1)
+        if x1 <= x0 or y1 <= y0:
+            return
+        r = cairo.RectangleInt(x0, y0, x1 - x0, y1 - y0)
+        ctx = gw.begin_draw_frame(cairo.Region(r))
+        try:
+            cr = ctx.get_cairo_context()
+            cr.rectangle(r.x, r.y, r.width, r.height)
+            cr.clip()
+            dibuja(cr)
+        finally:
+            gw.end_draw_frame(ctx)
+
+    @staticmethod
+    def _limpia(cr):
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0, 0, 0, 0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+
+    def on_draw(self, widget, cr):
+        self._dibuja(cr)
+        return False
+
+    def _dibuja(self, cr):
+        """La ventana de abajo: barra y panel."""
+        self._limpia(cr)
+        x, y, w, h = self.geom()
+        # El notch, volteado: recto contra el borde de abajo.
+        cr.save()
+        cr.translate(0, self.H)
+        cr.scale(1, -1)
+        R.notch(cr, x, self.H - (y + h), w, h, T.NOTCH_R, T.FILLET)
+        cr.restore()
+        cr.set_source_rgb(*T.ISLAND)
+        cr.fill()
+        self.realce.debajo(cr, self.sp_y.value, (x, y, w, h))
+        self.realce.encima(cr, self.sp_y.value, (x, y, w, h),
+                           lambda c: self.reposo.pinta(c, self.W, y),
+                           lambda c: self.reposo.pinta_viva(c, self.W, y))
+        _i, _d, x0, base = self.reposo.sitios(self.W, y)
+        self.bandeja.pinta_nombre(cr, x0, base)
+
+        p = self.pan
+        if p.visible and p.alfa() > 0.004:
+            a = p.alfa()
+            x, y, w, h = self.geom_pan()
+            cr.save()
+            R.capsule(cr, x, y, w, h, T.FLOTA_R)
+            cr.set_source_rgba(*T.ISLAND, a)
+            cr.fill_preserve()
+            cr.clip()
+            p.pinta_dentro(cr, x, y, w, h, a)
+            cr.restore()
+            R.capsule(cr, x + 0.5, y + 0.5, w - 1, h - 1, T.FLOTA_R)
+            cr.set_source_rgba(1, 1, 1, T.FLOTA_BORDE * a)
+            cr.set_line_width(1.5)
+            cr.stroke()
+
+    def _dibuja_avi(self, cr):
+        self._limpia(cr)
+        p = self.avi
+        if p.visible:
+            x, y, w, h = self.geom_avi()
+            R.notch(cr, x, y, w, h, min(h / 2.0, T.NOTCH_R), T.FILLET)
+            cr.set_source_rgb(*T.ISLAND)
+            cr.fill_preserve()
+            cr.clip()
+            p.pinta_dentro(cr, x, y, w, h, 1.0)
+            cr.reset_clip()
+
+    # --------------------------------------------------- auto-ocultado
+
+    def _mostrar(self):
+        if self._hide_id:
+            GLib.source_remove(self._hide_id)
+            self._hide_id = None
+        if not self.oculto:
+            return
+        self._al_frente()
+        self.oculto = False
+        self.sp_y.set(0.0)
+        self.reposo.sucia()
+        self.ensure_tick()
+        if self.tiempos.activos():
+            # Mientras estuvo replegado las cuentas no se refrescaron:
+            # al dia AHORA, o daria un salto a la vista.
+            self._ult_t.clear()
+            self._tick_tiempos()
+
+    def _raton_encima(self):
+        """Si el puntero esta de verdad sobre la barra, preguntado a X.
+
+        Con un panel abierto el raton esta capturado: si sale durante la
+        captura el aviso no llega, y la barra se quedaba fuera creyendo
+        que la estabas mirando.
+        """
+        gw = self.get_window()
+        if gw is None:
+            return False
+        pun = self.get_display().get_default_seat().get_pointer()
+        _w, px, py, _m = gw.get_device_position(pun)
+        x, y, w, _h = self.geom()
+        return (x <= px <= x + w and y <= py <= self.H) \
+            or self.H - T.HOT <= py <= self.H
+
+    def _quiza_ocultar(self):
+        self._hide_id = None
+        if self._dentro and not self._raton_encima():
+            self._dentro = False
+            self._lupa(None)
+            self._set_hover(None, None)
+        if (not T.AUTOHIDE or self.oculto or self._dentro
+                or "panel" in self.activities):
+            return False
+        if self.bandeja.arrancando:
+            # Se queda a la vista mientras algo esta abriendose.
+            self._programar_ocultado()
+            return False
+        self.oculto = True
+        self.sp_y.set(T.H_DOCK - T.PEEK)
+        self.ensure_tick()
+        return False
+
+    def _programar_ocultado(self, ms=None):
+        if not T.AUTOHIDE:
+            return
+        if self._hide_id:
+            GLib.source_remove(self._hide_id)
+        self._hide_id = GLib.timeout_add(
+            T.HIDE_MS if ms is None else ms, self._quiza_ocultar)
+
+    # ------------------------------------------------------------ zonas
+
+    def update_input_region(self):
+        """Solo lo que se ve recibe clics; el resto deja pasar el raton.
+        Con los DESTINOS de los muelles, no con sus valores: asi son dos
+        viajes al servidor X por gesto y no uno por fotograma."""
+        gw = self.get_window()
+        if gw is None:
+            return
+        w = max(self.sp_bw.value, self.sp_bw.target) \
+            if not self.sp_bw.settled else self.sp_bw.target
+        # Con la lupa puesta, sitio para lo que ensancha.
+        w = int(w) + (160 if self.bandeja.sobre else 0)
+        alto = T.PEEK if self.oculto else T.H_DOCK
+        rs = [(int((self.W - w) / 2), self.H - alto, w, alto),
+              (0, self.H - T.HOT, self.W, T.HOT)]
+        p = self.pan
+        if p.abierta:
+            pw, ph = p.sp_w.target, p.sp_h.target
+            rs.append((int(p.sp_x.target - pw / 2),
+                       int(self.H - T.H_DOCK - T.FLOTA_SEP - ph),
+                       int(pw), int(ph)))
+        if rs != self._last_input_rect:
+            self._last_input_rect = rs
+            reg = cairo.Region([cairo.RectangleInt(*r) for r in rs])
+            gw.input_shape_combine_region(reg, 0, 0)
+
+        gw = self.top.get_window()
+        p, rs = self.avi, []
+        if p.abierta:
+            aw, ah = int(p.sp_w.target), int(p.sp_h.target)
+            rs = [((T.AVISO_W - aw) // 2, 0, aw, ah)]
+        if gw is not None and rs != self._last_input_avi:
+            self._last_input_avi = rs
+            reg = cairo.Region([cairo.RectangleInt(*r) for r in rs]) \
+                if rs else cairo.Region()
+            gw.input_shape_combine_region(reg, 0, 0)
+
+    def _hit(self, widget, x, y):
+        """(etiqueta, rectangulo, de quien): la zona mas ESPECIFICA bajo
+        el puntero. Una fila y lo de dentro casan las dos; gana la
+        pequena."""
+        grupos = []
+        if widget is self.top:
+            if self.avi.abierta:
+                g = self.geom_avi()
+                grupos.append((self.avi,
+                               self.avi.lam.zonas_en(*self.avi.origen(*g))))
+        else:
+            if self.pan.abierta:
+                g = self.geom_pan()
+                grupos.append((self.pan,
+                               self.pan.lam.zonas_en(*self.pan.origen(*g))))
+            yb = self.geom()[1]
+            grupos.append((None, self.reposo.zonas(self.W, yb)))
+        for quien, zonas in grupos:
+            ys = [y]
+            if quien is None and y >= yb:
+                # Con el raton tirado contra el borde de la pantalla
+                # tambien se acierta: primero lo que haya de verdad
+                # debajo, luego el pie de la barra y luego su eje.
+                pie = yb + T.DK_SUP + T.DK_ICONO
+                ys += [min(y, pie - T.WS_LADO / 2.0),
+                       pie - T.DK_ICONO / 2.0]
+            mejor = None
+            for y in ys:
+                for tag, hx, hy, hw, hh, r in zonas:
+                    if hx <= x <= hx + hw and hy <= y <= hy + hh and (
+                            mejor is None or hw * hh < mejor[0]):
+                        mejor = (hw * hh, tag, (hx, hy, hw, hh, r))
+                if mejor:
+                    break
+            if mejor:
+                return mejor[1], mejor[2], quien
+        return None, None, None
+
+    def _set_cursor(self, pointer):
+        if pointer == self._cursor_ptr:
+            return
+        name = "pointer" if pointer else "default"
+        for w in (self, self.top):
+            if w.get_window() is not None:
+                w.get_window().set_cursor(
+                    Gdk.Cursor.new_from_name(self.get_display(), name))
+        self._cursor_ptr = pointer
+
+    def on_motion(self, widget, ev):
+        tag, rect, quien = self._hit(widget, ev.x, ev.y)
+        if self._drag == "vol-slider" and (
+                ev.state & Gdk.ModifierType.BUTTON1_MASK):
+            x, y, w, h = self.geom_pan()
+            for t, hx, hy, hw, hh, _r in self.pan.lam.zonas_en(
+                    *self.pan.origen(x, y, w, h)):
+                if t == "vol-slider":
+                    self._slide(ev.x, (hx, hy, hw, hh))
+                    break
+            self._touch_panel()
+            return False
+        if self._interactive(tag):
+            self._set_hover(tag, rect, quien)
+            self._set_cursor(True)
+        else:
+            self._set_hover(None, None)
+            # Los iconos no llevan realce: su respuesta es la lupa.
+            self._set_cursor(tag == "vol-slider"
+                             or (tag or "").startswith("ap:"))
+        if widget is self:
+            x, y, w, _h = self.geom()
+            self._lupa(ev.x if x <= ev.x <= x + w and ev.y >= y else None)
+        return False
+
+    def _lupa(self, x):
+        """Mueve la lupa al raton. None, o un panel abierto, la apaga."""
+        if x is not None and (self.oculto or not self._dentro
+                              or self.pan.abierta):
+            x = None
+        if x is not None:
+            x -= self.reposo.sitios(self.W, 0)[2]
+        elif self.bandeja.sobre is None:
+            return
+        self.bandeja.senala(x)
+        self.ensure_tick()
+
+    def on_enter(self, widget, ev):
+        if widget is self:
+            self._dentro = True
+            self._mostrar()
+        return False
+
+    def on_leave(self, widget, ev):
+        if widget is self:
+            if ev.mode != Gdk.CrossingMode.NORMAL and self._raton_encima():
+                return False     # empezar o soltar una captura no es irse
+            self._dentro = False
+            self._lupa(None)
+            self._programar_ocultado()
+        self._set_hover(None, None)
+        self._set_cursor(False)
+        return False
 
     def _schedule_expiry(self):
         """Temporizador exacto para el repliegue.
@@ -3731,60 +4508,6 @@ class Island(Gtk.Window):
         return False
 
     # --------------------------------------------------------- animacion
-
-    def _damage(self):
-        """Redibuja solo la franja de la isla.
-
-        La ventana mide 2880x460 para que quepa el panel de wifi; pedir
-        el redibujado entero serian 1,3 millones de pixeles por
-        fotograma, a 60 fps, casi todos transparentes. Acotarlo a la
-        zona util baja eso en mas de un orden de magnitud.
-        """
-        # El halo se derrama fuera de la isla: si la zona a repintar
-        # fuese solo la isla, quedaria medio halo pintado del fotograma
-        # anterior colgando a los lados.
-        borde = 40 + (2 * T.GLOW_M if T.GLOW_HALO
-                      and self.sp_glow.value > 0.004 else 0)
-        cw = max(self.sp_w.value, self.sp_w.target) + borde
-        ch = max(self.sp_h.value, self.sp_h.target) + T.TOP + borde
-        # Union con la zona del fotograma ANTERIOR: al encogerse la isla,
-        # lo que se pinto antes cae fuera de la zona nueva y se quedaria
-        # ahi sin que nadie lo borrase (aparecian restos del contenido
-        # viejo flotando a los lados).
-        w = max(cw, self._prev_dmg[0])
-        h = max(ch, self._prev_dmg[1])
-        self._prev_dmg = (cw, ch)
-        rect = cairo.RectangleInt(int((self.W - w) / 2), 0,
-                                  int(w) + 1, int(h) + 1)
-
-        # Se pinta YA, sin pasar por la cola de GTK.
-        #
-        # Encolando el repintado (queue_draw_area), el bucle corria a
-        # 120 y el dibujado seguia saliendo a 60: GTK agrupa lo
-        # pendiente y lo sirve a su reloj de fotogramas, que en GTK3 son
-        # 60 fijos. Se movian los muelles el doble de veces para ensenar
-        # la mitad; medido, 117 vueltas por segundo y 58 dibujados.
-        #
-        # begin_draw_frame y no process_updates, que hace lo mismo pero
-        # esta obsoleto desde GTK 3.22.
-        gw = self.get_window()
-        if gw is None:
-            return
-        try:
-            ctx = gw.begin_draw_frame(cairo.Region(rect))
-        except Exception:
-            # Si el compositor no deja pintar ahora, se encola y que lo
-            # sirva GTK cuando pueda: mas vale un fotograma tarde que
-            # una excepcion en mitad de la animacion.
-            self.queue_draw_area(rect.x, rect.y, rect.width, rect.height)
-            return
-        try:
-            cr = ctx.get_cairo_context()
-            cr.rectangle(rect.x, rect.y, rect.width, rect.height)
-            cr.clip()
-            self.on_draw(self, cr)
-        finally:
-            gw.end_draw_frame(ctx)
 
     def _periodo_ms(self):
         """Milisegundos entre fotogramas, segun el monitor.
@@ -3813,387 +4536,9 @@ class Island(Gtk.Window):
             self._tick_id = GLib.timeout_add(self._tick_ms,
                                              self._on_tick, None, None)
 
-    def _on_tick(self, widget, clock):
-        self._prof["tick"] += 1
-        now = time.monotonic()
-        dt = now - self._last
-        self._last = now
-
-        # Ciclo de 1.4 s: mas rapido parece nervioso, mas lento no se
-        # lee como progreso.
-        self.anim = (self.anim + dt / 1.4) % 1.0
-
-        # 'moving' es "hay que seguir"; 'rapido' es "hace falta ir a la
-        # velocidad del monitor". No es lo mismo: un muelle pide todos
-        # los fotogramas que de la pantalla porque se ve el tiron, y un
-        # latido de 2,6 segundos o una barra indeterminada se ven igual
-        # a 30. Medido con el perfilador: el bucle corria a 120 para
-        # dibujar 25 veces por segundo.
-        moving = False
-        for s in (self.sp_w, self.sp_h, self.sp_fade, self.sp_y,
-                  self.sp_hx, self.sp_hy, self.sp_hw, self.sp_hh, self.sp_ha,
-                  self.sp_nivel):
-            moving |= s.step(dt)
-        for c in self._cont.values():
-            if c.sp.step(dt):
-                moving = True
-            elif c.previo != c.actual:
-                # Al terminar, el valor viejo se olvida: mientras se
-                # recuerda, las casillas miden lo que el MAS ancho de
-                # los dos y la cifra se queda con un hueco delante.
-                c.previo = c.actual
-
-        # Indicador de microfono abierto. Se mira aparte del resto para
-        # enterarse de CUANDO se asienta: mientras se desvanece sigue
-        # ocupando su sitio en la fila, asi que el notch no puede
-        # encogerse hasta que desaparece del todo, y eso pide una
-        # reconstruccion.
-        act = self.current()
-        movio = self.sp_rec.step(dt)
-        moving |= movio
-        if (not movio and self.sp_rec.target == 0.0
-                and getattr(self, "_rec_en_fila", False)):
-            self._rec_en_fila = False
-            self.refresh()
-
-        # La onda persigue a los niveles que manda el microfono. Llegan
-        # doce veces por segundo y esto corre a sesenta: sin perseguir,
-        # la onda avanzaria a saltos de cinco fotogramas.
-        #
-        # Sube rapido y baja despacio, y la asimetria es deliberada:
-        # grabando, la onda tiene que seguir a la voz sin retraso o deja
-        # de ser la señal; al soltar, lo que se quiere es VER como el
-        # microfono se cierra, y a 18 eso dura 200 ms, o sea nada.
-        if len(self.dict_shown) == len(self.dict_levels):
-            cerrando = (act is not None and act.kind == "dictado"
-                        and (act.data.get("state") or "") == "transcribiendo")
-            k = min(1.0, dt * (6.0 if cerrando else 18.0))
-            for i, (visto, objetivo) in enumerate(zip(self.dict_shown,
-                                                      self.dict_levels)):
-                nuevo = visto + (objetivo - visto) * k
-                if abs(nuevo - visto) > 0.002:
-                    moving = True
-                self.dict_shown[i] = nuevo
-        if self.sp_glow.step(dt):
-            moving = True
-        obj = self._glow_obj
-        if obj is not None and self.glow_col is not None:
-            k = min(1.0, dt * T.GLOW_LERP)
-            col = tuple(c + (o - c) * k for c, o in zip(self.glow_col, obj))
-            if max(abs(c - o) for c, o in zip(col, obj)) > 0.004:
-                moving = True
-            self.glow_col = col
-        if T.WS_ANIM and self.sp_wsx.step(dt):
-            moving = True
-            # El contenido se construye con el valor del muelle, asi que
-            # hay que rehacerlo: no basta con repintar.
-            self._ws_dirty = True
-        if T.WS_POP and self.sp_pop.step(dt):
-            moving = True
-            self._ws_dirty = True
-
-        # Una actividad puede caducar sin que llegue ningun evento, asi
-        # que hay que mirar el reloj tambien aqui.
-        if self.activities and any(not a.alive(now) for a in self.activities.values()):
-            self.refresh()
-            moving = True
-
-        if getattr(self, "_ws_dirty", False):
-            self._ws_dirty = False
-            self.refresh()
-
-        rapido = moving          # hasta aqui, todo lo que pide monitor
-
-        # El deslizamiento de la carga NO pide la velocidad del
-        # monitor: son barras acercandose a un valor, y a 30 se ven
-        # igual. Puesto antes de esta linea --que es donde estaba- el
-        # panel corria a 90 fotogramas por segundo para esto.
-        if self.sp_cpu.step(dt):
-            moving = True
-        if self._suaviza_carga(dt):
-            moving = True
-
-        # Una animacion ciclica no "se asienta" nunca: mientras este en
-        # pantalla hay que seguir pidiendo fotogramas.
-        if act is not None and act.kind == "power" and act.data.get("charging"):
-            moving = True
-        # Conectando a una red: la barra indeterminada no se asienta
-        # nunca, va y viene mientras dure nmcli.
-        if self.pw is not None and self.pw.get("estado") == "conectando":
-            moving = True
-        # Mientras se dicta tampoco se asienta nada: la onda la mueve el
-        # microfono y los puntos de "transcribiendo" laten solos.
-        if act is not None and act.kind == "dictado" and \
-                (act.data.get("state") or "oyendo") in ("oyendo", "transcribiendo"):
-            # La onda del dictado SI pide monitor: es una señal en
-            # tiempo real y a 30 se ve a trompicones.
-            moving = rapido = True
-        # Panel del reloj con una cuenta en marcha: aqui se ven las
-        # centesimas y la barra, asi que hacen falta fotogramas de
-        # verdad. Solo con el panel ABIERTO, que son los segundos en que
-        # lo estas mirando: el panel se cierra solo, y en reposo el
-        # indicador se conforma con el reloj de un segundo.
-        if (act is not None and act.kind == "panel"
-                and act.data.get("which") == "calendar"
-                and act.data.get("tab") in ("crono", "temp", "pomo")
-                and self.tiempos.corriendo(act.data["tab"])):
-            self._tick_tiempos()
-            moving = True
-
-        # El latido del resplandor, al final del todo y a proposito: hay
-        # que saber primero si se mueve algo MAS. Si no se mueve nada,
-        # el latido no necesita 120 Hz --es una rampa de opacidad, no un
-        # movimiento- y a 30 pasos por segundo se ve igual costando la
-        # cuarta parte. El bucle sigue vivo; lo que se salta es el
-        # repintado.
-        if self._glow_pulsa and self.sp_glow.value > 0.004:
-            self.glow_fase = (self.glow_fase + dt / T.GLOW_PULSO_S) % 1.0
-            if not moving:
-                self._pulso_acum += dt
-                if self._pulso_acum < 1.0 / T.GLOW_PULSO_FPS:
-                    return True
-                self._pulso_acum = 0.0
-            moving = True
-
-        self._damage()
-        if not moving:
-            self._tick_id = None
-            self.update_input_region()
-            return False
-
-        # El ritmo se ajusta a lo que haya: la velocidad del monitor
-        # mientras algo se mueve de verdad, y 30 pasos por segundo
-        # cuando lo unico vivo es una animacion lenta. Cambiar de ritmo
-        # es crear la fuente nueva y dejar morir esta devolviendo False.
-        quiere = self._periodo_ms() if rapido else T.MS_LENTO
-        if quiere != self._tick_ms:
-            self._tick_ms = quiere
-            self._tick_id = GLib.timeout_add(quiere, self._on_tick,
-                                             None, None)
-            return False
-        return True
-
     # --------------------------------------------------------- dibujado
 
-    def geom(self):
-        w = max(self.sp_w.value, T.H_COMPACT)
-        h = self.sp_h.value
-        return (self.W - w) / 2.0, T.TOP + self.sp_y.value, w, h
-
     # ------------------------------------------------- auto-ocultado
-
-    def _mostrar(self):
-        self._al_frente()
-        if self._hide_id:
-            GLib.source_remove(self._hide_id)
-            self._hide_id = None
-        reaparece = self.oculto
-        self.oculto = False
-        self.sp_y.set(0.0)
-        self.ensure_tick()
-        if reaparece and self.tiempos.activos():
-            # Mientras estuvo replegado, las cuentas no se refrescaron.
-            # Se ponen al dia AHORA, antes de que la bajada las ensene:
-            # si no, el cronometro asomaria con la cifra de hace un rato
-            # y daria un salto a la vista.
-            self._ult_t.clear()
-            self._tick_tiempos()
-
-    def _quiza_ocultar(self):
-        """Repliega solo si no hay nada que ensenar.
-
-        Una notificacion o un panel abierto mandan sobre el replegado:
-        ocultar justo cuando acaba de aparecer algo seria perder el
-        aviso.
-        """
-        self._hide_id = None
-        if (not T.AUTOHIDE or self.activities or self.hover is not None
-                or self._dentro):
-            # Con el raton encima no se repliega aunque ya no quede nada
-            # que ensenar: lo estas mirando tu. Antes bastaba con mirar
-            # 'hover', que solo se pone sobre una zona pulsable, asi que
-            # el puntero en una parte muerta del notch no contaba.
-            return False
-        self.oculto = True
-        self.sp_y.set(-(T.H_COMPACT - T.PEEK))
-        self.ensure_tick()
-        return False
-
-    def _programar_ocultado(self, ms=None):
-        if not T.AUTOHIDE:
-            return
-        if self._hide_id:
-            GLib.source_remove(self._hide_id)
-        self._hide_id = GLib.timeout_add(ms or T.HIDE_MS, self._quiza_ocultar)
-
-    def on_draw(self, widget, cr):
-        t0 = time.monotonic()
-        self._dibuja(cr)
-        ms = (time.monotonic() - t0) * 1000.0
-        self._prof["draw"] += 1
-        self._prof["ms"] += ms
-        if ms > self._prof["max"]:
-            self._prof["max"] = ms
-        return False
-
-    def _dibuja(self, cr):
-        R.begin_frame()
-        cr.set_operator(cairo.OPERATOR_SOURCE)
-        cr.set_source_rgba(0, 0, 0, 0)
-        cr.paint()
-        cr.set_operator(cairo.OPERATOR_OVER)
-
-        x, y, w, h = self.geom()
-
-        # El halo de FUERA, antes que el cuerpo: el notch es negro
-        # OPACO, asi que lo que cae dentro queda tapado y lo que se ve
-        # es el derrame sobre el escritorio. Apagado por defecto.
-        if (T.GLOW_HALO and self.glow_col is not None
-                and self.sp_glow.value > 0.004):
-            R.resplandor(cr, x, y, w, h, self.glow_col,
-                         self.sp_glow.value * T.GLOW_A)
-
-        # notch(), no capsule(): arriba va recto contra el borde de la
-        # pantalla y solo se redondea abajo. Los filetes cierran el
-        # encuentro con el borde.
-        R.notch(cr, x, y, w, h, min(h / 2.0, T.NOTCH_R), T.FILLET)
-        cr.set_source_rgb(*T.ISLAND)
-        cr.fill_preserve()
-        cr.clip()
-
-        # Y la luz de DENTRO, ya recortada a la silueta: medio radial
-        # estirado pegado al canto de arriba. Va antes del contenido,
-        # asi que el texto queda encima y se lee igual.
-        #
-        # Esta es la que se ve siempre: esta sobre el cuerpo negro y no
-        # depende del fondo de escritorio que haya detras.
-        if self.glow_col is not None and self.sp_glow.value > 0.004:
-            a = self.sp_glow.value * T.GLOW_IN_A
-            crece = 0.0
-            if self._glow_pulsa:
-                # Coseno y no diente de sierra: lo que se quiere es
-                # respirar, y una rampa que vuelve de golpe al principio
-                # se ve como un corte por muy lenta que sea.
-                lat = 0.5 - 0.5 * math.cos(2 * math.pi * self.glow_fase)
-                a *= 1.0 - T.GLOW_PULSO * lat
-                crece = T.GLOW_PULSO_CRECE * lat
-            R.resplandor_dentro(cr, x, y, w, h, self.glow_col, a, crece)
-
-        f = max(0.0, min(1.0, self.sp_fade.value))
-        cy = y + h / 2.0
-
-        # Realce de hover, por detras del contenido.
-        ha = max(0.0, min(1.0, self.sp_ha.value)) * f
-        if ha > 0.01 and self.sp_hw.value > 1:
-            # El radio lo dice la zona, que es quien sabe que forma
-            # tiene lo que hay debajo. Antes era "la mitad del alto,
-            # hasta 22": una fila de lista de 216x46 se realzaba con una
-            # capsula de extremos semicirculares, una forma que no se
-            # parecia a nada de lo que habia debajo.
-            r = getattr(self, "_hover_r", R.HOVER_R)
-            R.capsule(cr, self.sp_hx.value, self.sp_hy.value,
-                      self.sp_hw.value, self.sp_hh.value,
-                      min(r, self.sp_hh.value / 2.0))
-            cr.set_source_rgba(1, 1, 1, T.HOVER_A * ha)
-            cr.fill()
-
-        # El contenido saliente sube y el entrante llega desde abajo: es
-        # el mismo gesto que usa iOS al cambiar de actividad y hace que
-        # el cruce se lea como un relevo, no como un parpadeo.
-        if self.prev_content is not None and f < 0.999:
-            pw = getattr(self, "_pw", 0.0) or self.prev_content.size(cr)[0]
-            ph = getattr(self, "_ph", 0.0)
-            cr.save()
-            cr.translate(0, -10 * f)
-            k = self._escala_encaje(pw, w)
-            tex = getattr(self, "_tex_prev", None)
-            if self._con_copia(k) and ph > 0:
-                if tex is None:
-                    tex = self._tex_prev = self._copia(self.prev_content,
-                                                       pw, ph)
-                if tex is not None:
-                    self._pinta_copia(cr, tex, x, w, cy, pw, ph, k, 1.0 - f)
-                    cr.restore()
-                    tex = True
-            if tex is not True:
-                self._encaja(cr, pw, x, w, cy)
-                self.prev_content.draw(cr, x + (w - pw) / 2.0, cy, 1.0 - f)
-                cr.restore()
-
-        # Las zonas sensibles se reinician aqui, despues de pintar el
-        # contenido saliente: si no, durante el cruce quedarian activas
-        # las del contenido que ya se esta yendo y un clic acertaria en
-        # algo que el usuario ya no ve.
-        R.begin_hits()
-        if self.content is not None:
-            cw = getattr(self, "_cw", 0.0) or self.content.size(cr)[0]
-            ch = getattr(self, "_ch", 0.0)
-            k = self._escala_encaje(cw, w)
-            cr.save()
-            cr.translate(0, 10 * (1.0 - f))
-            if self._con_copia(k) and ch > 0:
-                tex = self._tex
-                if tex is None:
-                    tex = self._tex = self._copia(self.content, cw, ch)
-                if tex is not None:
-                    self._pinta_copia(cr, tex, x, w, cy, cw, ch, k, f)
-                else:
-                    self._encaja(cr, cw, x, w, cy)
-                    self.content.draw(cr, x + (w - cw) / 2.0, cy, f)
-            else:
-                self.content.draw(cr, x + (w - cw) / 2.0, cy, f)
-            cr.restore()
-
-        cr.reset_clip()
-
-    def _copia(self, item, cw, ch):
-        """El contenido ya dibujado, para estirarlo mientras la isla crece.
-
-        Durante el crecimiento el contenido se dibuja ESCALADO para que
-        quepa, y escalar el contexto le cambia la transformacion a
-        Pango: cada texto se vuelve a componer entero en cada
-        fotograma. Medido: abrir y cerrar el calendario --45 numeros-
-        ocho veces costaba 12,7 segundos de CPU, con la isla saturando
-        un nucleo mientras la forma se mueve.
-
-        Pintandolo una vez y estirando la copia, la animacion es una
-        superficie escalada. Al llegar a su tamano se vuelve a dibujar
-        el arbol de verdad, asi que lo que se queda en pantalla es
-        nitido y las zonas pulsables se graban como siempre.
-        """
-        w, h = int(cw) + 2, int(ch) + 2
-        if w < 3 or h < 3:
-            return None
-        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
-        c2 = cairo.Context(surf)
-        R.begin_frame()
-        item.draw(c2, 1.0, h / 2.0, 1.0)
-        surf.flush()
-        # Lo que haya grabado ese dibujado son coordenadas de la copia,
-        # no de la pantalla: fuera.
-        R.begin_hits()
-        R.begin_frame()
-        return surf
-
-    def _escala_encaje(self, ancho_contenido, ancho_isla):
-        """El factor de _encaja, para saber si hace falta la copia."""
-        if ancho_contenido <= 0:
-            return 1.0
-        util = max(0.0, ancho_isla - 2 * T.PAD_PILL)
-        return max(T.ENCAJE_MIN, min(1.0, util / float(ancho_contenido)))
-
-    def _con_copia(self, k):
-        """Si este fotograma se pinta con la copia en vez del arbol.
-
-        Mientras la forma se mueve, SIEMPRE: aunque el contenido ya
-        quepa y no haga falta escalarlo, cada fotograma de la animacion
-        vuelve a recorrer el arbol entero, a medir con Pango y a
-        componer cada texto. Es el gasto gordo de abrir un panel.
-
-        Al parar se vuelve al arbol: lo que se queda en pantalla se
-        dibuja nitido y graba sus zonas pulsables.
-        """
-        return k < 0.999 or not (self.sp_w.settled and self.sp_h.settled)
 
     def _rodillo(self, nombre, texto):
         """El contador de esa cifra, ya puesto al dia."""
@@ -4234,133 +4579,53 @@ class Island(Gtk.Window):
         except Exception:
             return False
 
-    def _pinta_copia(self, cr, tex, x, w, cy, cw, ch, k, a):
-        """La copia, escalada alrededor del centro de la isla."""
-        cx = x + w / 2.0
-        cr.translate(cx, cy)
-        cr.scale(k, k)
-        cr.translate(-cx, -cy)
-        cr.set_source_surface(tex, x + (w - cw) / 2.0 - 1.0,
-                              cy - (int(ch) + 2) / 2.0)
-        # Filtro barato: la copia se encoge mientras la isla crece, y el
-        # filtro bueno de cairo para reducir cuesta bastante mas que el
-        # bilineal para una diferencia que a 120 fotogramas por segundo
-        # nadie llega a ver.
-        cr.get_source().set_filter(cairo.FILTER_BILINEAR)
-        cr.paint_with_alpha(max(0.0, min(1.0, a)))
-
-    @staticmethod
-    def _encaja(cr, ancho_contenido, x_isla, ancho_isla, cy):
-        """Encoge el contenido mientras la forma no le llega.
-
-        La forma se mueve con un muelle y el contenido se construia ya a
-        su tamano final, asi que durante el crecimiento se dibujaba algo
-        de 600 px dentro de una capsula de 300: como el dibujado va
-        recortado a la forma, el texto salia partido por los lados.
-
-        Escalandolo por lo que CABE, el texto y la forma van parejos: ni
-        se sale ni aparece de golpe al final. El factor sube a 1 en
-        cuanto la isla alcanza su tamano, asi que en reposo no hay
-        ninguna escala puesta y el texto se dibuja nitido.
-        """
-        if ancho_contenido <= 0:
-            return
-        util = max(0.0, ancho_isla - 2 * T.PAD_PILL)
-        k = max(T.ENCAJE_MIN, min(1.0, util / float(ancho_contenido)))
-        if k > 0.999:
-            return
-        # El centro de la ISLA en coordenadas de pantalla, no el de
-        # la ventana: el contenido esta centrado ahi, y escalando
-        # alrededor de otro punto se arrastraria hacia un lado.
-        cx = x_isla + ancho_isla / 2.0
-        cr.translate(cx, cy)
-        cr.scale(k, k)
-        cr.translate(-cx, -cy)
-
-    def update_input_region(self):
-        """Solo la capsula recibe clics; el resto de la ventana deja
-        pasar el raton a lo que haya debajo."""
-        gw = self.get_window()
-        if gw is None:
-            return
-        # Se usa el maximo entre el valor actual y el de destino: con
-        # solo el actual, durante los ~300 ms de expansion la zona
-        # pulsable iria por detras del dibujo y los clics sobre un panel
-        # recien abierto se perderian.
-        w = max(self.sp_w.value, self.sp_w.target, T.H_COMPACT)
-        h = max(self.sp_h.value, self.sp_h.target, T.H_COMPACT)
-        x = (self.W - w) / 2.0
-        # Solo la parte VISIBLE del notch, recortada contra el borde de
-        # la pantalla. Antes se tomaba la ventana entera desplazada, asi
-        # que con el notch replegado la zona seguia midiendo 62px de
-        # alto aunque solo asomaran 3: bastaba con pasar el raton por la
-        # barra de pestanas del navegador para que se desplegara.
-        y0 = T.TOP + self.sp_y.value
-        arriba = max(0.0, y0)
-        abajo = y0 + h
-        if abajo <= arriba:
-            rect = (int(x), 0, int(math.ceil(w)), 0)
-        else:
-            rect = (int(x), int(arriba), int(math.ceil(w)),
-                    int(math.ceil(abajo - arriba)))
-        # Cada llamada es un viaje de ida y vuelta al servidor X. Antes
-        # se hacia en cada refresco aunque la geometria fuese identica.
-        if rect == getattr(self, "_last_input_rect", None):
-            return
-        self._last_input_rect = rect
-        reg = cairo.Region(cairo.RectangleInt(*rect))
-        if T.AUTOHIDE:
-            # Franja sensible a todo lo ancho del borde superior: es lo
-            # que permite que el notch vuelva acercando el raton arriba
-            # estando replegado.
-            reg.union(cairo.RectangleInt(0, 0, self.W, T.HOT))
-        gw.input_shape_combine_region(reg, 0, 0)
-
-    def _hit(self, x, y):
-        """Zona bajo el puntero, la MAS ESPECIFICA si hay anidadas.
-
-        Una fila con etiqueta registra la suya antes que la de sus
-        hijos, asi que devolver la primera que casara hacia que el grupo
-        tapase siempre a sus elementos: pulsar un segmento de escritorio
-        acertaba en la fila entera y no en el segmento.
-        """
-        mejor = None
-        for tag, hx, hy, hw, hh, _r in R.get_hits():
-            if hx <= x <= hx + hw and hy <= y <= hy + hh:
-                area = hw * hh
-                if mejor is None or area < mejor[0]:
-                    mejor = (area, tag, (hx, hy, hw, hh, _r))
-        return (mejor[1], mejor[2]) if mejor else (None, None)
-
     def on_click(self, widget, ev):
-        if not (self.sp_w.settled and self.sp_h.settled):
-            # Mientras la isla cambia de tamano no hay zonas fiables
-            # --el contenido es una copia estirada- y lo que esta debajo
-            # del dedo se esta moviendo. Se ignora en vez de acertar en
-            # cualquier cosa.
-            return True
-        tag, rect = self._hit(ev.x, ev.y)
+        if ev.type != Gdk.EventType.BUTTON_PRESS:
+            return True          # el doble clic llega ADEMAS de los dos
+        tag, rect, quien = self._hit(widget, ev.x, ev.y)
+        if quien is not None and not quien.quieta:
+            return True          # lo de debajo del dedo se esta moviendo
         self._touch_panel()
         if self._seat is not None:
             self._arm_guard()
 
         if tag is None:
-            # Con el puntero capturado esto incluye los clics de FUERA de
-            # la isla, que es como se cierra un menu.
+            if widget is self.top:
+                act = self.current()
+                if act is not None and act.kind == "notify":
+                    self.activities.pop("notify", None)
+            elif self.pan.abierta:
+                # Con el raton capturado, aqui llegan tambien los clics
+                # de FUERA. Dentro del panel, en un hueco, no se cierra.
+                x, y, w, h = self.geom_pan()
+                if not (x <= ev.x <= x + w and y <= ev.y <= y + h):
+                    self._close_panel()
             if self.resp is not None:
                 self._resp_cierra(enviar=False)
-                return True
-            if "panel" in self.activities:
-                self._close_panel()
-            else:
-                act = self.current()
-                if act is not None and act.kind in ("notify", "volume",
-                                                    "brightness"):
-                    self.activities.pop(act.kind, None)
             self.refresh()
             return True
 
-        if tag == "dnd" or tag == "ds:dnd":
+        if quien is None:
+            self.ancla = rect[0] + rect[2] / 2.0
+        if tag.startswith("ap:"):
+            it = self.bandeja.busca(tag[3:])
+            if it is None:
+                return True
+            if ev.button == 3:
+                self.app_menu = it.clave
+                self.open_panel("app")
+            elif ev.button in (1, 2):
+                if self.pan.abierta:
+                    self._close_panel()
+                    self.refresh()
+                if ev.button == 2:
+                    self.bandeja.lanzar(it)
+                else:
+                    self.bandeja.activar(it)
+            self.ensure_tick()
+        elif tag.startswith("am:"):
+            self._app_accion(tag[3:])
+        elif tag == "dnd" or tag == "ds:dnd":
             if self.notis is not None:
                 self.notis.alterna_pausa()
             else:
@@ -4399,6 +4664,14 @@ class Island(Gtk.Window):
                              "bat": "battery", "clock": "calendar"}[tag])
         elif tag == "carga":
             self.open_panel("sistema")
+        elif tag == "hack":
+            self.open_panel("hack")
+        elif tag.startswith("hs:"):
+            if self.hks is not None:
+                self.hks.sel = int(tag[3:])
+                self._hks_elige()
+        elif tag.startswith("hk:"):
+            self._hack_accion(tag[3:])
         elif tag.startswith("rel:"):
             self._reloj_ir(tag[4:])
         elif tag.startswith(("cro:", "tmp:", "pom:")):
@@ -4511,24 +4784,14 @@ class Island(Gtk.Window):
         if tag == "vol-slider":
             return False
         return (tag in ("vol", "net", "bat", "power", "vol-mute",
-                        "vol-mixer", "clock", "carga")
+                        "vol-mixer", "clock", "carga", "hack")
                 or tag == "dnd" or tag.startswith("ws")
                 or tag.startswith(("prof:", "wifi:", "cal:", "act:", "app:",
-                                   "ds:", "media:", "emo:", "cap:", "pp:",
+                                   "ds:", "media:", "emo:", "am:", "cap:", "pp:",
                                    "wp:",
                                    "cat:", "rel:", "cro:", "tmp:", "pom:",
-                                   "tiempo:", "tc:", "noti:"))
+                                   "tiempo:", "tc:", "noti:", "hk:", "hs:"))
                 or tag in ("pw-ver", "noti-def", "noti-resp", "noti-env"))
-
-    def _set_cursor(self, pointer):
-        if pointer == self._cursor_ptr:
-            return
-        gw = self.get_window()
-        if gw is None:
-            return
-        name = "pointer" if pointer else "default"
-        gw.set_cursor(Gdk.Cursor.new_from_name(self.get_display(), name))
-        self._cursor_ptr = pointer
 
     def _hover_rehace(self, antes, ahora):
         """Si el contenido depende de por donde anda el raton.
@@ -4556,27 +4819,26 @@ class Island(Gtk.Window):
                 return True
         return False
 
-    def _set_hover(self, tag, rect):
+    def _set_hover(self, tag, rect, quien=None):
         if tag == self.hover:
             return
         antes = self.hover
         self.hover = tag
-        if tag is None:
-            self.sp_ha.set(0.0)          # se desvanece donde este
-        else:
+        for p in (self.pan, self.avi):
+            if p is not quien or tag is None:
+                p.realce.quita()
+        if quien is not None or tag is None:
+            self.realce.quita()
+        if tag is not None:
             hx, hy, hw, hh, radio = rect
-            # El radio NO se anima: son unos pocos pixeles y animarlo
-            # obligaria a un muelle mas para algo que nadie ve moverse.
-            self._hover_r = radio
-            if self.sp_ha.value < 0.05:
-                # Primera zona tras entrar: aparece ya colocada, para que
-                # no se vea venir volando desde la posicion anterior.
-                self.sp_hx.snap(hx); self.sp_hy.snap(hy)
-                self.sp_hw.snap(hw); self.sp_hh.snap(hh)
+            if quien is None:
+                self.realce.pon(rect)
             else:
-                self.sp_hx.set(hx); self.sp_hy.set(hy)
-                self.sp_hw.set(hw); self.sp_hh.set(hh)
-            self.sp_ha.set(1.0)
+                # Relativo a la pieza: si se mueve, el realce va con ella.
+                g = self.geom_pan() if quien is self.pan else self.geom_avi()
+                ox, oy = quien.origen(*g)
+                quien.realce.pon((hx - ox, hy - oy, hw, hh, radio))
+            self._hover_en = quien
         # Con un panel abierto el contenido depende del hover (el chip
         # senalado muestra su nombre), asi que hay que reconstruirlo.
         if tag is not None and tag.startswith("app:") and self.launch:
@@ -4585,6 +4847,8 @@ class Island(Gtk.Window):
             self.launch["sel"] = int(tag[4:])
         if tag is not None and tag.startswith("pp:") and self.port:
             self.port["sel"] = int(tag[3:])
+        if tag is not None and tag.startswith("hs:") and self.hks:
+            self.hks.sel = min(int(tag[3:]), max(0, len(self.hks.res) - 1))
         if tag is not None and tag.startswith("emo:") and self.emo:
             # Lo mismo en la rejilla: apuntar una casilla la selecciona,
             # asi que el pie dice siempre el nombre de lo que hay debajo
@@ -4601,41 +4865,6 @@ class Island(Gtk.Window):
         if self._hover_rehace(antes, tag):
             self.refresh()
         self.ensure_tick()
-
-    def on_motion(self, widget, ev):
-        tag, rect = self._hit(ev.x, ev.y)
-
-        if self._drag == "vol-slider" and (ev.state & Gdk.ModifierType.BUTTON1_MASK):
-            for t, hx, hy, hw, hh, _r in R.get_hits():
-                if t == "vol-slider":
-                    self._slide(ev.x, (hx, hy, hw, hh))
-                    break
-            self._touch_panel()
-            return False
-
-        if self._interactive(tag):
-            self._set_hover(tag, rect)
-            self._set_cursor(True)
-            # OJO: aqui NO se aplaza el cierre. Si el mero hecho de tener
-            # el raton encima renovase el plazo, dejar el puntero quieto
-            # sobre el panel lo mantendria abierto para siempre.
-        else:
-            self._set_hover(None, None)
-            self._set_cursor(tag == "vol-slider")
-        return False
-
-    def on_enter(self, widget, ev):
-        self._dentro = True
-        self._mostrar()
-        return False
-
-    def on_leave(self, widget, ev):
-        # Al salir del raton, ni realce ni cursor de mano.
-        self._dentro = False
-        self._set_hover(None, None)
-        self._set_cursor(False)
-        self._programar_ocultado()
-        return False
 
     def on_release(self, widget, ev):
         self._drag = None
@@ -4654,10 +4883,15 @@ class Island(Gtk.Window):
         controls.set_volume(frac)
         self.sys.volume = int(round(frac * 100))
         self.sys.muted = False
+        # Pegada al dedo, sin muelle: es la barra la que se arrastra.
+        self.sp_nivel.snap(frac)
+        self._nivel_de = "volume"
         self.refresh()
 
     def _after_vol(self):
         self.sys.refresh(volumen=True)
+        self.sp_nivel.set(0.0 if self.sys.muted else self.sys.volume / 100.0)
+        self._nivel_de = "volume"
         self.refresh()
         return False
 
@@ -4699,9 +4933,9 @@ def main():
     # picom para excluir la isla del blur y de la sombra. La alternativa,
     # Gtk.Window.set_wmclass(), esta deprecada y ademas no surte efecto si
     # se llama despues de realizar la ventana.
-    GLib.set_prgname("island")
-    Gdk.set_program_class("Island")
-    win = Island()
+    GLib.set_prgname("dock")
+    Gdk.set_program_class("Dock")
+    win = Dock()
     # La lista de emoji (~240 ms: leer el fichero de Unicode y preguntar
     # a la fuente cual sabe dibujar) se construye en un hilo mientras
     # arranca el escritorio. Hacerlo al abrir el selector por primera

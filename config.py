@@ -44,7 +44,7 @@ EPP_CONF = "/etc/power-epp.conf"
 #
 # Nacio para apuntar la maquina objetivo en Hack The Box, pero sirve
 # para cualquier cosa que quieras ver mientras el tunel este arriba.
-VPN_LABEL_FILE = os.path.expanduser("~/.config/island/vpn-label")
+VPN_LABEL_FILE = os.path.expanduser("~/.config/dock/vpn-label")
 
 # ------------------------------------------------------------- red
 
@@ -131,7 +131,7 @@ EMOJI_DATA = "/usr/share/unicode/emoji/emoji-test.txt"
 # Nombres y palabras clave en espanol, para poder buscar "fuego" y no
 # "fire". Los genera fetch-icons.sh desde CLDR; si falta el fichero se
 # busca en ingles, que es lo que trae emoji-test.txt.
-EMOJI_ES = os.path.expanduser("~/.config/island/emoji-es.json")
+EMOJI_ES = os.path.expanduser("~/.config/dock/emoji-es.json")
 
 # ------------------------------------------------------------ capturas
 # Capturas de pantalla (captura.py). Donde van los ficheros y como se
@@ -226,7 +226,7 @@ SERVIDOR_NOTIS = True
 
 # Aplicaciones cuyas notificaciones se tiran: la isla ya enseña eso
 # mismo de otra forma. Son los OSD de volumen y brillo, que llaman a
-# island-send y dejan notify-send de respaldo por si la isla no esta.
+# dock-send y dejan notify-send de respaldo por si la isla no esta.
 NOTIS_IGNORA = ("volumen", "brillo", "volume", "brightness")
 
 # ------------------------------------------------------------ wallpapers
@@ -241,3 +241,20 @@ WALL_DIRS = [os.path.expanduser(d) for d in
 WALL_CACHE  = os.path.expanduser("~/.cache/wallpaper-thumbs")
 WALL_SCRIPT = os.path.expanduser("~/.config/bin/wallpaper.sh")
 WALL_FEHBG  = os.path.expanduser("~/.fehbg")
+
+# --------------------------------------------------------------- iPhone
+# Apps del iPhone que NO se enseñan (iphone.py), por su identificador.
+# Sirve para lo que ya te llega por otro lado: si tienes WhatsApp Web
+# abierto, cada mensaje saldria dos veces.
+#   IPHONE_IGNORA = ("net.whatsapp.WhatsApp",)
+IPHONE_IGNORA = ()
+
+# ------------------------------------------------------- aplicaciones
+# Las fijas del dock, por el nombre de su .desktop y en orden. Se edita
+# a mano o con clic derecho > "Fijar en el dock".
+FIJAS = os.path.expanduser("~/.config/dock/fijas.json")
+
+# Reproductores (nombre MPRIS) que son navegadores: con ellos "lo tengo
+# delante" lo decide el titulo de la pestana, no el programa.
+NAVEGADORES = ("chromium", "chrome", "firefox", "brave", "vivaldi",
+               "opera", "edge", "plasma-browser-integration")
