@@ -13,6 +13,22 @@ Equivalencia con los cuerpos que usaba la polybar anterior:
     pt * 168/72 = px     (11pt -> 25.7px,  15pt -> 35px)
 """
 
+# --------------------------------------------------------------- escala
+# Las medidas de este fichero son las de la pantalla donde se diseno
+# (2880x1800). En otra, el dock ENTERO --barra, paneles, avisos, letras y
+# el recuadro del centro- se dibuja multiplicado por un factor que sale
+# de su resolucion: a 1920x1080 es 0,6. Asi ocupa siempre la misma parte
+# de la pantalla y no hay que tocar ninguna otra constante.
+DISENO = (2880, 1800)
+ESCALA = 0            # 0 = automatica; un numero (0.75) la fija a mano
+
+
+def escala(ancho, alto):
+    if ESCALA > 0:
+        return float(ESCALA)
+    return max(0.4, min(ancho / float(DISENO[0]), alto / float(DISENO[1])))
+
+
 # ---------------------------------------------------------------- color
 # Colores de sistema de Apple en modo oscuro (valores literales de
 # UIColor). El unico acento es el azul; el verde y el rojo solo aparecen
@@ -729,6 +745,7 @@ FLOTA_SEP   = 7       # aire entre el panel y la barra
 FLOTA_R     = 38      # esquinas del panel
 FLOTA_BORDE = 0.10    # filo claro: negro sobre fondo oscuro no se ve
 EST_PX      = 34      # iconos de estado, a la derecha
+F_TECLADO   = ("Inter", "semibold", 25)   # "ES", entre ellos
 EST_SEP     = 26      # y el aire entre ellos
 FLOTA_SUBE  = 22      # lo que sube al aparecer
 AVISO_W     = 1500    # ventana de los avisos, arriba y centrada
@@ -743,4 +760,5 @@ HUD_GRANO  = 14       # menos = mas borroso
 HUD_ENTRA  = 0.26     # periodo del fundido al aparecer
 HUD_SALE   = 0.50     # y al irse, mas lento
 HUD_FONDO = (0.10, 0.10, 0.11, 0.58)
+F_HUD_TEC = ("Inter Display", "semibold", 104)   # siglas del teclado
 F_HUD     = ("Iosevka Nerd Font", "normal", 128)

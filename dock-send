@@ -8,6 +8,7 @@
   dock-send captura --path foto.png --thumb mini.png --text "1280 x 720"
   dock-send tiempo --target temp --value 1500      # 25 min
   dock-send tiempo --target pomo --state play
+  dock-send teclado                                # siguiente distribucion
 """
 import json, os, sys, argparse
 

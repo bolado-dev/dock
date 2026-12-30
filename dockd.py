@@ -43,6 +43,7 @@ import ventanas
 from bandeja import Bandeja, Reposo
 from piezas import Pieza, Realce, RealceBarra
 from hud import Hud
+from teclado import Teclado
 
 
 # Sin esto, strftime usa la locale C y la fecha saldria "Sun 15 Nov".
@@ -134,8 +135,11 @@ class Dock(Gtk.Window):
     def __init__(self):
         super().__init__(type=Gtk.WindowType.TOPLEVEL)
 
-        geo = Gdk.Display.get_default().get_monitor(0).get_geometry()
-        self.W, self.H = geo.width, T.WIN_H
+        # Todo se calcula en las medidas de theme.py; self.S las pasa a
+        # pixeles de esta pantalla. Los pone _colocar.
+        self.W, self.H, self.S = T.DISENO[0], T.WIN_H, 0.0
+        self.pan = self.avi = self.bandeja = None
+        self._per_ms = None
 
         self.set_app_paintable(True)
         self.set_decorated(False)
@@ -194,6 +198,7 @@ class Dock(Gtk.Window):
         # --- datos -----------------------------------------------------
         self.sys = sources.SystemInfo()
         self.bspwm = sources.Bspwm(self._on_bspwm)
+        self.teclado = Teclado(self._avisa_teclado)
         self.player = sources.Player(self._on_player)
         # Que ventana tiene el foco, para avisar de que el dictado esta
         # disponible. Solo se consulta cuando el foco cambia (ver
@@ -359,10 +364,6 @@ class Dock(Gtk.Window):
         # Indexar 275 .desktop son ~20 ms: poco, pero no hay razon para
         # gastarlos antes de que la barra este en pantalla.
         GLib.idle_add(self._index_apps)
-        # Lo fija la isla y no launch.sh: asi AUTOHIDE es la unica
-        # fuente de verdad y no pueden quedar descuadrados.
-        controls.bspwm("config", "bottom_padding",
-                       "0" if T.AUTOHIDE else str(T.H_DOCK))
         if T.AUTOHIDE:
             GLib.timeout_add(1200, self._quiza_ocultar)
 
@@ -378,14 +379,13 @@ class Dock(Gtk.Window):
         vis = w.get_screen().get_rgba_visual()
         if vis:
             w.set_visual(vis)
-        w.set_size_request(T.AVISO_W, T.AVISO_H)
         w.add_events(Gdk.EventMask.SCROLL_MASK
                      | Gdk.EventMask.BUTTON_PRESS_MASK
                      | Gdk.EventMask.POINTER_MOTION_MASK
                      | Gdk.EventMask.ENTER_NOTIFY_MASK
                      | Gdk.EventMask.LEAVE_NOTIFY_MASK
                      | Gdk.EventMask.KEY_PRESS_MASK)
-        w.connect("draw", lambda _w, cr: self._dibuja_avi(cr))
+        w.connect("draw", lambda _w, cr: self._escalado(cr, self._dibuja_avi))
         w.connect("button-press-event", self.on_click)
         w.connect("scroll-event", self.on_rueda)
         w.connect("motion-notify-event", self.on_motion)
@@ -398,13 +398,36 @@ class Dock(Gtk.Window):
         inferior, a diferencia del de arriba, se mueve con ella."""
         d = Gdk.Display.get_default()
         g = (d.get_primary_monitor() or d.get_monitor(0)).get_geometry()
-        self.W = g.width
-        self._last_input_rect = None
-        self.set_size_request(self.W, self.H)
-        self.resize(self.W, self.H)
-        self.move(g.x, g.y + g.height - self.H)
-        self.top.move(g.x + (g.width - T.AVISO_W) // 2, g.y)
+        S = T.escala(g.width, g.height)
+        cambia, self.S = S != self.S, S
+        alto = min(g.height, int(math.ceil(T.WIN_H * S)))
+        self.W, self.H = g.width / S, alto / S
+        self._last_input_rect = self._last_input_avi = None
+        self._per_ms = None      # otra pantalla puede ir a otros Hz
+        self.set_size_request(g.width, alto)
+        self.resize(g.width, alto)
+        self.move(g.x, g.y + g.height - alto)
+        aw = int(round(T.AVISO_W * S))
+        ah = int(math.ceil(T.AVISO_H * S))
+        self.top.set_size_request(aw, ah)
+        self.top.resize(aw, ah)
+        self.top.move(g.x + (g.width - aw) // 2, g.y)
+        if cambia:
+            R.pon_escala(S)
+            self._mcr = cairo.Context(R.lienzo(1, 1))
+            # Lo fija la isla y no launch.sh: asi AUTOHIDE es la unica
+            # fuente de verdad y no pueden quedar descuadrados.
+            controls.bspwm("config", "bottom_padding",
+                           "0" if T.AUTOHIDE
+                           else str(int(math.ceil(T.H_DOCK * S))))
         self.hud.colocar(g)
+        if self.bandeja is not None:
+            self._antes = {}
+            if cambia:
+                self.bandeja.reescala()
+                for p in (self.pan, self.avi):
+                    p.previa = None
+            self.refresh(initial=True)
         self.queue_draw()
 
     # ------------------------------------------------------------ datos
@@ -853,6 +876,12 @@ class Dock(Gtk.Window):
             {"ia": ia, "app": app, "segundos": segundos}, "card")
         self.refresh()
 
+    def _avisa_teclado(self):
+        self.activities["teclado"] = Activity(
+            "teclado", 30, 1.2, {"siglas": self.teclado.siglas,
+                                 "nombre": self.teclado.nombre}, "pillx")
+        self.refresh()
+
     def on_event(self, ev):
         kind = ev.get("kind", "notify")
         if kind == "panel":
@@ -877,6 +906,9 @@ class Dock(Gtk.Window):
             else:
                 self._tiempo_accion(quien + ":" + (ev.get("state") or "play"))
             self._reloj_abre(cual)
+            return
+        if kind == "teclado":
+            self.teclado.siguiente()
             return
         if kind == "dismiss":
             self.activities.pop(ev.get("target", ""), None)
@@ -1047,9 +1079,6 @@ class Dock(Gtk.Window):
     # --------------------------------------------------------- contenido
 
     def _measure_ctx(self):
-        if not hasattr(self, "_mcr"):
-            s = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
-            self._mcr = cairo.Context(s)
         return self._mcr
 
     def _glow_objetivo(self, act):
@@ -1252,6 +1281,11 @@ class Dock(Gtk.Window):
                    hueco=T.CARGA_HUECO),
         ], tag="carga"))
         row.add(R.Gap(T.EST_SEP))
+
+        if self.teclado.varios:
+            row.add(R.Row([R.Text(self.teclado.siglas, T.F_TECLADO, T.FG)],
+                          tag="teclado"))
+            row.add(R.Gap(T.EST_SEP))
 
         # Cada icono de estado va envuelto en una fila con etiqueta: es
         # lo que convierte el dibujo en una zona pulsable, porque las
@@ -4113,10 +4147,11 @@ class Dock(Gtk.Window):
         gw = win.get_window()
         if gw is None or not zs:
             return
-        x0 = max(0, int(min(q[0] for q in zs)))
-        y0 = max(0, int(min(q[1] for q in zs)))
-        x1 = min(gw.get_width(), int(max(q[2] for q in zs)) + 1)
-        y1 = min(gw.get_height(), int(max(q[3] for q in zs)) + 1)
+        S = self.S
+        x0 = max(0, int(min(q[0] for q in zs) * S))
+        y0 = max(0, int(min(q[1] for q in zs) * S))
+        x1 = min(gw.get_width(), int(max(q[2] for q in zs) * S) + 1)
+        y1 = min(gw.get_height(), int(max(q[3] for q in zs) * S) + 1)
         if x1 <= x0 or y1 <= y0:
             return
         r = cairo.RectangleInt(x0, y0, x1 - x0, y1 - y0)
@@ -4125,7 +4160,7 @@ class Dock(Gtk.Window):
             cr = ctx.get_cairo_context()
             cr.rectangle(r.x, r.y, r.width, r.height)
             cr.clip()
-            dibuja(cr)
+            self._escalado(cr, dibuja)
         finally:
             gw.end_draw_frame(ctx)
 
@@ -4137,8 +4172,14 @@ class Dock(Gtk.Window):
         cr.set_operator(cairo.OPERATOR_OVER)
 
     def on_draw(self, widget, cr):
-        self._dibuja(cr)
+        self._escalado(cr, self._dibuja)
         return False
+
+    def _escalado(self, cr, dibuja):
+        cr.save()
+        cr.scale(self.S, self.S)
+        dibuja(cr)
+        cr.restore()
 
     def _dibuja(self, cr):
         """La ventana de abajo: barra y panel."""
@@ -4222,6 +4263,7 @@ class Dock(Gtk.Window):
             return False
         pun = self.get_display().get_default_seat().get_pointer()
         _w, px, py, _m = gw.get_device_position(pun)
+        px, py = px / self.S, py / self.S
         x, y, w, _h = self.geom()
         return (x <= px <= x + w and y <= py <= self.H) \
             or self.H - T.HOT <= py <= self.H
@@ -4254,6 +4296,15 @@ class Dock(Gtk.Window):
 
     # ------------------------------------------------------------ zonas
 
+    def _a_pantalla(self, r):
+        """Un rectangulo en pixeles de verdad, sin perder ninguno por el
+        redondeo: la franja del borde mide uno o dos."""
+        x, y, w, h = r
+        S = self.S
+        x0, y0 = int(math.floor(x * S + 1e-6)), int(math.floor(y * S + 1e-6))
+        return (x0, y0, int(math.ceil((x + w) * S - 1e-6)) - x0,
+                int(math.ceil((y + h) * S - 1e-6)) - y0)
+
     def update_input_region(self):
         """Solo lo que se ve recibe clics; el resto deja pasar el raton.
         Con los DESTINOS de los muelles, no con sus valores: asi son dos
@@ -4266,14 +4317,14 @@ class Dock(Gtk.Window):
         # Con la lupa puesta, sitio para lo que ensancha.
         w = int(w) + (160 if self.bandeja.sobre else 0)
         alto = T.PEEK if self.oculto else T.H_DOCK
-        rs = [(int((self.W - w) / 2), self.H - alto, w, alto),
+        rs = [((self.W - w) / 2, self.H - alto, w, alto),
               (0, self.H - T.HOT, self.W, T.HOT)]
         p = self.pan
         if p.abierta:
             pw, ph = p.sp_w.target, p.sp_h.target
-            rs.append((int(p.sp_x.target - pw / 2),
-                       int(self.H - T.H_DOCK - T.FLOTA_SEP - ph),
-                       int(pw), int(ph)))
+            rs.append((p.sp_x.target - pw / 2,
+                       self.H - T.H_DOCK - T.FLOTA_SEP - ph, pw, ph))
+        rs = [self._a_pantalla(r) for r in rs]
         if rs != self._last_input_rect:
             self._last_input_rect = rs
             reg = cairo.Region([cairo.RectangleInt(*r) for r in rs])
@@ -4282,8 +4333,8 @@ class Dock(Gtk.Window):
         gw = self.top.get_window()
         p, rs = self.avi, []
         if p.abierta:
-            aw, ah = int(p.sp_w.target), int(p.sp_h.target)
-            rs = [((T.AVISO_W - aw) // 2, 0, aw, ah)]
+            aw, ah = p.sp_w.target, p.sp_h.target
+            rs = [self._a_pantalla(((T.AVISO_W - aw) / 2, 0, aw, ah))]
         if gw is not None and rs != self._last_input_avi:
             self._last_input_avi = rs
             reg = cairo.Region([cairo.RectangleInt(*r) for r in rs]) \
@@ -4339,14 +4390,15 @@ class Dock(Gtk.Window):
         self._cursor_ptr = pointer
 
     def on_motion(self, widget, ev):
-        tag, rect, quien = self._hit(widget, ev.x, ev.y)
+        ex, ey = ev.x / self.S, ev.y / self.S
+        tag, rect, quien = self._hit(widget, ex, ey)
         if self._drag == "vol-slider" and (
                 ev.state & Gdk.ModifierType.BUTTON1_MASK):
             x, y, w, h = self.geom_pan()
             for t, hx, hy, hw, hh, _r in self.pan.lam.zonas_en(
                     *self.pan.origen(x, y, w, h)):
                 if t == "vol-slider":
-                    self._slide(ev.x, (hx, hy, hw, hh))
+                    self._slide(ex, (hx, hy, hw, hh))
                     break
             self._touch_panel()
             return False
@@ -4358,10 +4410,10 @@ class Dock(Gtk.Window):
             # Los iconos no llevan realce: su respuesta es la lupa.
             self._set_cursor(tag == "vol-slider"
                              or (tag or "").startswith("ap:"))
-        self._senala_bat(ev.x - rect[0] if tag == "bat-graf" else None)
+        self._senala_bat(ex - rect[0] if tag == "bat-graf" else None)
         if widget is self:
             x, y, w, _h = self.geom()
-            self._lupa(ev.x if x <= ev.x <= x + w and ev.y >= y else None)
+            self._lupa(ex if x <= ex <= x + w and ey >= y else None)
         return False
 
     def _senala_bat(self, x):
@@ -4504,7 +4556,8 @@ class Dock(Gtk.Window):
     def on_click(self, widget, ev):
         if ev.type != Gdk.EventType.BUTTON_PRESS:
             return True          # el doble clic llega ADEMAS de los dos
-        tag, rect, quien = self._hit(widget, ev.x, ev.y)
+        ex, ey = ev.x / self.S, ev.y / self.S
+        tag, rect, quien = self._hit(widget, ex, ey)
         if quien is not None and not quien.quieta:
             return True          # lo de debajo del dedo se esta moviendo
         self._touch_panel()
@@ -4520,7 +4573,7 @@ class Dock(Gtk.Window):
                 # Con el raton capturado, aqui llegan tambien los clics
                 # de FUERA. Dentro del panel, en un hueco, no se cierra.
                 x, y, w, h = self.geom_pan()
-                if not (x <= ev.x <= x + w and y <= ev.y <= y + h):
+                if not (x <= ex <= x + w and y <= ey <= y + h):
                     self._close_panel()
             if self.resp is not None:
                 self._resp_cierra(enviar=False)
@@ -4581,6 +4634,8 @@ class Dock(Gtk.Window):
             controls.media(tag[6:])
             self._touch_panel()
             GLib.timeout_add(250, lambda: (self.refresh(), False)[1])
+        elif tag == "teclado":
+            self.teclado.siguiente()
         elif tag in ("vol", "net", "bat", "clock"):
             self.open_panel({"vol": "volume", "net": "wifi",
                              "bat": "battery", "clock": "calendar"}[tag])
@@ -4666,7 +4721,7 @@ class Dock(Gtk.Window):
             self._port_sel()
         elif tag == "vol-slider":
             self._drag = "vol-slider"
-            self._slide(ev.x, rect)
+            self._slide(ex, rect)
         elif tag == "vol-mute":
             controls.toggle_mute()
             GLib.timeout_add(120, self._after_vol)
@@ -4707,7 +4762,7 @@ class Dock(Gtk.Window):
             return False
         return (tag in ("vol", "net", "bat", "power", "vol-mute",
                         "vol-mixer", "clock", "carga", "hack")
-                or tag == "dnd" or tag.startswith("ws")
+                or tag in ("dnd", "teclado") or tag.startswith("ws")
                 or tag.startswith(("prof:", "wifi:", "cal:", "act:", "app:",
                                    "ds:", "media:", "emo:", "am:", "cap:", "pp:",
                                    "wp:",

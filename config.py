@@ -181,6 +181,22 @@ PANEL_TECLA = {
     "wallpaper":    ("alt", "1"),
 }
 
+# --------------------------------------------------------------- teclado
+# Distribuciones entre las que se cambia, en orden; la primera es la de
+# arranque. El codigo es el de setxkbmap, con la variante entre
+# parentesis si la quieres: "es(nodeadkeys)".
+# Cuatro como mucho. Con una sola, el dock no toca el teclado ni ensena
+# el indicador.
+TECLADOS = (
+    ("us", "Inglés (EE. UU.)"),
+    ("es", "Español"),
+)
+# El atajo, como opcion de XKB: lo atiende el propio servidor X, porque
+# un atajo de solo modificadores no se le puede pedir bien a sxhkd. Otras:
+# grp:win_space_toggle, grp:ctrl_shift_toggle, grp:caps_toggle... Vacio =
+# ninguno, y a cambio puedes atar `dock-send teclado` a la tecla que sea.
+TECLADO_ATAJO = "grp:alt_shift_toggle"
+
 # ----------------------------------------------- reloj: crono y pomodoro
 # El panel del reloj (clic en la hora) lleva cronometro, temporizador y
 # pomodoro. Aqui van las duraciones y el aviso, que es lo unico que

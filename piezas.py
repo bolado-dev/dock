@@ -32,15 +32,15 @@ class Lamina(object):
 
     def asegura(self):
         if self.surf is None:
-            self.surf = cairo.ImageSurface(
-                cairo.FORMAT_ARGB32, int(math.ceil(self.w)) + 2 * MARGEN,
-                int(math.ceil(self.h)) + 2 * MARGEN)
+            self.surf = R.lienzo(int(math.ceil(self.w)) + 2 * MARGEN,
+                                 int(math.ceil(self.h)) + 2 * MARGEN)
             R.begin_frame()
             R.begin_hits()
-            self.item.draw(cairo.Context(self.surf), MARGEN,
-                           MARGEN + int(math.ceil(self.h)) / 2.0, 1.0)
+            m = R.px(MARGEN)
+            self.item.draw(cairo.Context(self.surf), m,
+                           m + int(math.ceil(self.h)) / 2.0, 1.0)
             self.surf.flush()
-            self.zonas = [(t, x - MARGEN, y - MARGEN, w, h, r)
+            self.zonas = [(t, x - m, y - m, w, h, r)
                           for t, x, y, w, h, r in R.get_hits()]
             R.begin_hits()
         return self.surf
@@ -51,22 +51,23 @@ class Lamina(object):
         if k > 0.999:
             # A pixel entero: es lo que hace que la copia salga tan
             # nitida como el original.
-            cr.set_source_surface(s, round(x) - MARGEN, round(y) - MARGEN)
+            cr.set_source_surface(s, R.px(x) - R.px(MARGEN),
+                                  R.px(y) - R.px(MARGEN))
             cr.get_source().set_filter(cairo.FILTER_NEAREST)
             cr.paint_with_alpha(a) if a < 0.999 else cr.paint()
             return
         cr.save()
         cr.translate(x + self.w / 2.0, y + self.h / 2.0)
         cr.scale(k, k)
-        cr.set_source_surface(s, -self.w / 2.0 - MARGEN,
-                              -self.h / 2.0 - MARGEN)
+        cr.set_source_surface(s, -self.w / 2.0 - R.px(MARGEN),
+                              -self.h / 2.0 - R.px(MARGEN))
         cr.get_source().set_filter(cairo.FILTER_BILINEAR)
         cr.paint_with_alpha(a)
         cr.restore()
 
     def zonas_en(self, x, y):
         self.asegura()
-        x, y = round(x), round(y)
+        x, y = R.px(x), R.px(y)
         return [(t, hx + x, hy + y, w, h, r)
                 for t, hx, hy, w, h, r in self.zonas]
 
@@ -302,5 +303,5 @@ class Pieza(object):
         lam.pinta(cr, x + (w - lam.w) / 2.0, y + (h - lam.h) / 2.0, a, k)
 
     def origen(self, x, y, w, h):
-        return (round(x + (w - self.lam.w) / 2.0),
-                round(y + (h - self.lam.h) / 2.0))
+        return (R.px(x + (w - self.lam.w) / 2.0),
+                R.px(y + (h - self.lam.h) / 2.0))

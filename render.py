@@ -28,6 +28,41 @@ _WEIGHTS = {
 
 _font_cache = {}
 
+# Pixeles de pantalla por cada pixel de theme.py (ver theme.escala). Las
+# medidas y las zonas van siempre en las de theme; esto solo decide con
+# cuanto detalle se guardan las texturas y donde cae un pixel entero.
+ESC = 1.0
+
+
+def pon_escala(e):
+    global ESC
+    ESC = e
+    for c in (_layout_cache, _svg_cache, _emoji_cache, _glow_cache):
+        c.clear()
+
+
+def px(v):
+    """v, llevado al pixel de pantalla mas cercano."""
+    return round(v * ESC) / ESC
+
+
+def lienzo(w, h):
+    """Una textura de w x h, con los pixeles que ocupara de verdad."""
+    s = cairo.ImageSurface(cairo.FORMAT_ARGB32,
+                           max(1, int(math.ceil(w * ESC - 1e-6))),
+                           max(1, int(math.ceil(h * ESC - 1e-6))))
+    s.set_device_scale(ESC, ESC)
+    return s
+
+
+def _afina(layout):
+    """Sin redondear las letras a pixel entero: con otra escala ese
+    pixel no es el de la pantalla y quedarian mal espaciadas."""
+    if ESC != 1.0:
+        layout.get_context().set_round_glyph_positions(False)
+        layout.context_changed()
+    return layout
+
 # Cache de layouts de Pango, por (texto, fuente).
 #
 # Conformar texto es lo caro del dibujado, y el contenido se reconstruye
@@ -139,7 +174,7 @@ class Text(object):
             if l is None:
                 if len(_layout_cache) >= _LAYOUT_MAX:
                     _layout_cache.clear()
-                l = PangoCairo.create_layout(cr)
+                l = _afina(PangoCairo.create_layout(cr))
                 l.set_font_description(font_desc(self.font))
                 if self.feats:
                     # Cifras tabulares y demas. Van por atributos del
@@ -637,7 +672,7 @@ class Chispa(object):
         conservandolo, se le cierran los bajos y se rellena. Antes se
         recorrian los puntos dos veces, una por cada cosa."""
         w, h = int(self.w), int(self.h)
-        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+        surf = lienzo(w, h)
         cr = cairo.Context(surf)
         dx = self.w / float(len(pts) - 1) if len(pts) > 1 else self.w
         cr.move_to(0, h - pts[0] * h)
@@ -1383,7 +1418,7 @@ def _svg_surface(nombre, px):
         return False
     try:
         handle = Rsvg.Handle.new_from_file(ruta)
-        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, px, px)
+        surf = lienzo(px, px)
         cr = cairo.Context(surf)
         dim = handle.get_dimensions()
         if dim.width and dim.height:
@@ -1608,7 +1643,7 @@ def _emoji_layout(cr, ch):
     if l is None:
         if len(_emoji_cache) >= _EMOJI_MAX:
             _emoji_cache.clear()
-        l = PangoCairo.create_layout(cr)
+        l = _afina(PangoCairo.create_layout(cr))
         l.set_font_description(font_desc(T.F_EMOJI))
         l.set_text(ch, -1)
         _emoji_cache[ch] = l

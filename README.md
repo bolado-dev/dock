@@ -43,6 +43,9 @@ Los dos no van a la vez: usa uno u otro.
 - **Se esconde.** Las ventanas usan la pantalla entera; la barra sale al llevar el ratón al borde de abajo.
 - **Reloj.** La hora en una matriz de puntos. Al pulsarla: calendario, cronómetro, temporizador y pomodoro.
 - **Escritorios** de bspwm, **volumen**, **wifi**, **batería**, **carga** del equipo y **apagado**, cada uno con su panel.
+- **Distribución de teclado.** `alt + shift` pasa a la siguiente y la enseña en el centro de la pantalla. Las siglas
+  de la barra dicen cuál está puesta, y también se cambia pulsándolas.
+- **Se adapta a la pantalla.** Barra, paneles, avisos y letras crecen o encogen con la resolución.
 - **Notificaciones.** Es el servidor de notificaciones del escritorio: avatares, botones y respuesta sin salir del aviso.
 - **Reproductor.** Sale solo cuando lo que suena no es la ventana que tienes delante.
 - **Con el teclado:** lanzador con calculadora, emoji, portapapeles y fondos de pantalla.
@@ -114,14 +117,17 @@ Volumen y brillo se enseñan cuando se lo dices, desde el script que ya uses par
 ## Configuración
 
 - `config.py`: lo que cambia de un equipo a otro. Bloqueo, terminal, interfaces de red, tiempos del pomodoro.
+  Las distribuciones de teclado van en `TECLADOS` (de serie, inglés de EE. UU. y español) y su atajo en
+  `TECLADO_ATAJO`. Con una sola distribución, el dock no toca el teclado.
 - `theme.py`: el aspecto. Colores, tamaños, letras y la respuesta de la barra al ratón (`HOVER_BARRA`).
+  El tamaño sale de la resolución; para fijarlo a mano, `ESCALA` (1 es el de una pantalla de 2880x1800).
 
 El rincón de Hack The Box (`hacking.py`) necesita una orden `hack` que no está en este repo. Sin ella no
 aparece nada, y el resto funciona igual.
 
 ## Limitaciones
 
-- Un solo monitor.
+- Con varios monitores sale solo en el principal (`xrandr --output ... --primary`).
 - Solo X11 y bspwm.
 - La interfaz está en español.
 - El selector de fondos espera un script propio en `~/.config/bin/wallpaper.sh` (`WALL_SCRIPT` en `config.py`).

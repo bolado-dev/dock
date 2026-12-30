@@ -21,14 +21,13 @@ from spring import Spring
 
 
 class Hud(object):
-    TIPOS = ("volume", "brightness", "power")
+    TIPOS = ("volume", "brightness", "power", "teclado")
 
     def __init__(self, dock):
         self.d = dock
         self.act = None
         self.fondo = None
         self.sp_a = Spring(0.0, T.HUD_ENTRA, 1.0, 0.01)
-        L = T.HUD_LADO
         w = self.win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         # Clase Dock: es la que picom.conf deja sin sombra, sin esquinas y
         # sin desenfoque suyos.
@@ -43,14 +42,15 @@ class Hud(object):
         vis = w.get_screen().get_rgba_visual()
         if vis:
             w.set_visual(vis)
-        w.set_size_request(L, L)
         w.connect("draw", self._dibuja)
         w.realize()
         # No es un mando: se ve y se atraviesa.
         w.get_window().input_shape_combine_region(cairo.Region(), 0, 0)
 
     def colocar(self, g):
-        L = T.HUD_LADO
+        L = int(round(T.HUD_LADO * R.ESC))
+        self.win.set_size_request(L, L)
+        self.win.resize(L, L)
         self.x, self.y = g.x + (g.width - L) // 2, g.y + (g.height - L) // 2
         self.win.move(self.x, self.y)
 
@@ -61,7 +61,8 @@ class Hud(object):
         suaviza el anterior y sale un degradado limpio, sin cuadros, en
         una fraccion de lo que cuesta un desenfoque de verdad.
         """
-        L, M = T.HUD_LADO, T.HUD_MARGEN
+        L = int(round(T.HUD_LADO * R.ESC))
+        M = int(round(T.HUD_MARGEN * R.ESC))
         lado = L + 2 * M
         raiz = self.win.get_screen().get_root_window()
         x, y = max(0, self.x - M), max(0, self.y - M)
@@ -78,6 +79,7 @@ class Hud(object):
             n = min(lado, n * 2)
             pb = pb.scale_simple(n, n, BI)
         self.fondo = Gdk.cairo_surface_create_from_pixbuf(pb, 1, None)
+        self.fondo.set_device_scale(R.ESC, R.ESC)
 
     def pon(self, act):
         """El aviso que toca, o None para irse."""
@@ -120,6 +122,7 @@ class Hud(object):
         cr.set_source_rgba(0, 0, 0, 0)
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
+        cr.scale(R.ESC, R.ESC)
         R.capsule(cr, 0, 0, L, L, T.HUD_R)
         if self.fondo is not None:
             cr.set_source_surface(self.fondo, -T.HUD_MARGEN, -T.HUD_MARGEN)
@@ -133,6 +136,14 @@ class Hud(object):
         if self.act is None:
             return True
         d, tipo, col = self.act.data, self.act.kind, T.FG
+        if tipo == "teclado":
+            # Sin barra: aqui no hay un nivel, hay un nombre.
+            for txt, fuente, y, alfa in (
+                    (d.get("siglas", ""), T.F_HUD_TEC, 0.43, 1.0),
+                    (d.get("nombre", ""), T.F_SUB, 0.80, 0.85)):
+                t = R.Text(txt, fuente, col)
+                t.draw(cr, (L - t.size(cr)[0]) / 2.0, L * y, alfa)
+            return True
         if tipo == "power":
             on, pct = d.get("charging"), int(d.get("pct") or 0)
             col = T.GREEN if on else T.FG

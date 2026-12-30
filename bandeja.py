@@ -44,7 +44,7 @@ class Item(object):
 
     def _reduce(self):
         L = T.DK_ICONO
-        s = cairo.ImageSurface(cairo.FORMAT_ARGB32, L, L)
+        s = R.lienzo(L, L)
         cr = cairo.Context(s)
         iw, ih = self.img.get_width(), self.img.get_height()
         k = L * self.margen / float(max(iw, ih))
@@ -60,8 +60,8 @@ class Item(object):
         if self.img is None:
             return
         if abs(lado - T.DK_ICONO) < 0.3:
-            cr.set_source_surface(self.fijo, round(cx - lado / 2.0),
-                                  round(pie - lado))
+            cr.set_source_surface(self.fijo, R.px(cx - lado / 2.0),
+                                  R.px(pie - lado))
             cr.get_source().set_filter(cairo.FILTER_NEAREST)
             cr.paint_with_alpha(a) if a < 0.999 else cr.paint()
             return
@@ -74,6 +74,9 @@ class Item(object):
         cr.get_source().set_filter(cairo.FILTER_BILINEAR)
         cr.paint_with_alpha(a) if a < 0.999 else cr.paint()
         cr.restore()
+
+    def reescala(self):
+        self.fijo = self._reduce() if self.img else None
 
     def muelles(self):
         return self.sp_vida, self.sp_esc, self.sp_salto, self.sp_foco
@@ -277,6 +280,11 @@ class Bandeja(object):
 
     # ---------------------------------------------------------- dibujo
 
+    def reescala(self):
+        self._et = None
+        for it in self.items:
+            it.reescala()
+
     def zonas(self, x0, base):
         """Llegan hasta el borde de la pantalla: tirando el raton abajo
         del todo se acierta siempre."""
@@ -330,8 +338,8 @@ class Bandeja(object):
                 R.Text(self.texto, T.F_SUB, T.FG), cr))
         lam = self._et[1]
         w, h = lam.w + 36, T.DK_NOMBRE_H
-        x = round(x0 + self.sp_etx.value - w / 2.0)
-        y = round(base + T.DK_INF - T.H_DOCK - T.DK_NOMBRE_SEP - h
+        x = R.px(x0 + self.sp_etx.value - w / 2.0)
+        y = R.px(base + T.DK_INF - T.H_DOCK - T.DK_NOMBRE_SEP - h
                   + 8 * (1.0 - e))
         R.capsule(cr, x, y, w, h)
         cr.set_source_rgba(*T.ISLAND, e)
@@ -369,14 +377,14 @@ class Reposo(object):
         xi, xd, x0, base = self.sitios(W, yb)
         self.izq.pinta(cr, xi, self._y(self.izq, base), 1.0)
         self.der.pinta(cr, xd, self._y(self.der, base), 1.0)
-        self.b.draw(cr, round(x0), base)
+        self.b.draw(cr, R.px(x0), base)
 
     def pinta_viva(self, cr, W, yb):
         """Los dos lados, sin pasar por su textura."""
         xi, xd, _x0, base = self.sitios(W, yb)
         for lam, x in ((self.izq, xi), (self.der, xd)):
             lam.asegura()
-            lam.item.draw(cr, round(x), round(self._y(lam, base)) + int(math.ceil(lam.h)) / 2.0, 1.0)
+            lam.item.draw(cr, R.px(x), R.px(self._y(lam, base)) + int(math.ceil(lam.h)) / 2.0, 1.0)
         R.begin_hits()          # las zonas buenas son las de la textura
 
     def zonas(self, W, yb):
