@@ -45,6 +45,13 @@ class Seleccion(Gtk.Window):
         self.cursor = None         # donde esta el raton ahora
         self.rect = None           # resultado
         self._seat = None
+        # Los carteles, al tamano y en el centro de la pantalla donde esta
+        # el raton: con dos, el centro de la foto cae entre ambas.
+        d = Gdk.Display.get_default()
+        _s, px, py = d.get_default_seat().get_pointer().get_position()
+        self.mon = d.get_monitor_at_point(px, py).get_geometry()
+        self.e = T.escala(self.mon.width, self.mon.height)
+        R.pon_escala(self.e)
 
         self.set_app_paintable(True)
         self.set_default_size(self.W, self.H)
@@ -203,28 +210,35 @@ class Seleccion(Gtk.Window):
     def _capsula(self, cr, texto, cx, cy, fuente=None):
         """Una pastilla negra con texto, igual que las del notch."""
         t = R.Text(texto, fuente or T.F_SUB, T.FG)
+        e = self.e
         tw, th = t.size(cr)
-        w, h = tw + 28, th + 16
+        w, h = (tw + 28) * e, (th + 16) * e
         x, y = cx - w / 2.0, cy - h / 2.0
         x = max(8, min(self.W - w - 8, x))
         y = max(8, min(self.H - h - 8, y))
-        R.capsule(cr, x, y, w, h, h / 2.0)
+        cr.save()
+        cr.translate(round(x), round(y))
+        cr.scale(e, e)
+        R.capsule(cr, 0, 0, w / e, h / e, h / e / 2.0)
         cr.set_source_rgba(*T.ISLAND, 0.92)
         cr.fill()
-        t.draw(cr, x + 14, y + h / 2.0, 1.0)
+        t.draw(cr, 14, h / e / 2.0, 1.0)
+        cr.restore()
         return y
 
     def _medida(self, cr, x, y, w, h):
         """El tamano, debajo de la seleccion; dentro si no cabe fuera."""
         etiqueta = "%d × %d" % (w, h)
-        debajo = y + h + 26
+        aire = 34 * self.e
+        debajo = y + h + aire
         if debajo > self.H - 20:
-            debajo = y + h - 26
+            debajo = y + h - aire
         self._capsula(cr, etiqueta, x + w / 2.0, debajo)
 
     def _cartel(self, cr):
         self._capsula(cr, "Arrastra para seleccionar · esc cancela",
-                      self.W / 2.0, self.H / 2.0)
+                      self.mon.x + self.mon.width / 2.0,
+                      self.mon.y + self.mon.height / 2.0)
 
 
 def elegir():
