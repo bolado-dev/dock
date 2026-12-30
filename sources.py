@@ -562,15 +562,21 @@ class Bspwm(object):
         # de cada elemento es el tipo+estado; las mayusculas marcan el
         # elemento con el foco.
         #   O/o = ocupado,  F/f = libre,  U/u = urgente
+        # Cada pantalla abre con M (la que tiene el foco) o m, y TODAS
+        # traen un escritorio en mayuscula: el suyo a la vista. El bueno
+        # es solo el de la pantalla M.
         desks = []
         focused = 0
+        con_foco = False
         for item in line.lstrip("W").split(":"):
             if not item:
                 continue
             k, name = item[0], item[1:]
-            if k in "OoFfUu":
+            if k in "Mm":
+                con_foco = k == "M"
+            elif k in "OoFfUu":
                 state = {"o": "occupied", "f": "free", "u": "urgent"}[k.lower()]
-                if k.isupper():
+                if k.isupper() and con_foco:
                     focused = len(desks)
                 desks.append((name, state))
         if desks:
