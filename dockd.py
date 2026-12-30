@@ -1299,6 +1299,8 @@ class Dock(Gtk.Window):
                                   si.senal, si.wifi)),
                 ("bat", R.Pila(si.battery, si.charging)),
                 ("power", R.Simbolo("energia", T.EST_PX, T.DIM))):
+            if tag == "bat" and not si.con_bateria:
+                continue         # un sobremesa: no hay nada que decir
             row.add(R.Row([pieza], tag=tag))
             row.add(R.Gap(T.EST_SEP))
         row.items.pop()

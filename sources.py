@@ -53,6 +53,10 @@ class SystemInfo(object):
         self._vuelta = 0
         self.refresh(volumen=True)
 
+    @property
+    def con_bateria(self):
+        return self._bat is not None
+
     def _find_battery(self):
         for p in sorted(glob.glob("/sys/class/power_supply/BAT*")):
             return p

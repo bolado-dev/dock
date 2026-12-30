@@ -42,7 +42,7 @@ Los dos no van a la vez: usa uno u otro.
   central para abrir otra y clic derecho para el menú, donde también se fijan.
 - **Se esconde.** Las ventanas usan la pantalla entera; la barra sale al llevar el ratón al borde de abajo.
 - **Reloj.** La hora en una matriz de puntos. Al pulsarla: calendario, cronómetro, temporizador y pomodoro.
-- **Escritorios** de bspwm, **volumen**, **wifi**, **batería**, **carga** del equipo y **apagado**, cada uno con su panel.
+- **Escritorios** de bspwm, **volumen**, **wifi**, **batería** (si el equipo tiene), **carga** del equipo y **apagado**, cada uno con su panel.
 - **Distribución de teclado.** `alt + shift` pasa a la siguiente y la enseña en el centro de la pantalla. Las siglas
   de la barra dicen cuál está puesta, y también se cambia pulsándolas.
 - **Se adapta a la pantalla.** Barra, paneles, avisos y letras crecen o encogen con la resolución.
